@@ -96,6 +96,19 @@ export function App() {
   } | null>(null);
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
 
+  // Inline variation exploration inside Review mode (move pieces mid-analysis!)
+  const [variationMoves, setVariationMoves] = useState<
+    Array<{
+      fenBefore: string;
+      fenAfter: string;
+      san: string;
+      from: string;
+      to: string;
+    }>
+  >([]);
+  const [variationEval, setVariationEval] = useState<PositionEvaluation | null>(null);
+  const [isVariationSearching, setIsVariationSearching] = useState(false);
+
   // Free analysis state
   const [freeFen, setFreeFen] = useState<string>(() => SAMPLE_GAMES[0] ? parsePgnToGame(SAMPLE_GAMES[0].pgn).initialFen : new Chess().fen());
   const [freeHistory, setFreeHistory] = useState<string[]>([]);
@@ -139,11 +152,24 @@ export function App() {
     }
   }, []);
 
+  const inVariation = mode === 'review' && variationMoves.length > 0;
+  const variationFen = inVariation ? variationMoves[variationMoves.length - 1].fenAfter : null;
+
   const clearPreview = useCallback(() => {
     setPvPreview(null);
     setActivePreviewKey(null);
     setBestMoveShown(false);
     setBestMoveResult(null);
+  }, []);
+
+  const exitVariation = useCallback(() => {
+    setVariationMoves([]);
+    setVariationEval(null);
+    setIsVariationSearching(false);
+    setBestMoveShown(false);
+    setBestMoveResult(null);
+    setPvPreview(null);
+    setActivePreviewKey(null);
   }, []);
 
   // Load cached game IDs for "Cached" badges inside My Games
@@ -267,11 +293,15 @@ export function App() {
     })();
   }, [game, startBatchAnalysis]);
 
-  // Live streaming Stockfish eval when in Free Analysis mode
+  // Live streaming Stockfish eval for Free Analysis OR inline variations inside Review mode
+  const liveTargetFen =
+    mode === 'free' ? freeFen : inVariation && variationFen ? variationFen : null;
+
   useEffect(() => {
-    if (mode !== 'free') {
+    if (!liveTargetFen) {
       liveAbortRef.current?.abort();
       setIsLiveSearching(false);
+      setIsVariationSearching(false);
       return;
     }
     if (isAnalyzing) {
@@ -283,48 +313,60 @@ export function App() {
     liveAbortRef.current?.abort();
     const controller = new AbortController();
     liveAbortRef.current = controller;
-    setIsLiveSearching(true);
 
-    const existing = positions[normalizeFenKey(freeFen)];
+    const setEvalTarget = mode === 'free' ? setLiveEval : setVariationEval;
+    const setSearchFlag = mode === 'free' ? setIsLiveSearching : setIsVariationSearching;
+
+    const existing = positions[normalizeFenKey(liveTargetFen)];
     if (existing && existing.depth >= depth) {
-      setLiveEval(existing);
-      setIsLiveSearching(false);
+      setEvalTarget(existing);
+      setSearchFlag(false);
       return;
     }
 
+    setSearchFlag(true);
     void engine
       .evaluatePosition(
-        freeFen,
+        liveTargetFen,
         depth,
         3,
         (partial) => {
           if (!controller.signal.aborted) {
-            setLiveEval(partial);
+            setEvalTarget(partial);
           }
         },
         controller.signal,
       )
       .then((res) => {
         if (!controller.signal.aborted) {
-          setLiveEval(res);
-          setIsLiveSearching(false);
+          setEvalTarget(res);
+          setPositions((prev) => ({
+            ...prev,
+            [normalizeFenKey(liveTargetFen)]: res,
+          }));
+          setSearchFlag(false);
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setIsLiveSearching(false);
+          setSearchFlag(false);
         }
       });
 
     return () => {
       controller.abort();
     };
-  }, [mode, freeFen, depth, isAnalyzing, cancelBatchAnalysis, positions]);
+    // Note: intentionally omit `positions` so completing one live eval doesn't re-trigger immediately
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, liveTargetFen, depth, isAnalyzing, cancelBatchAnalysis]);
 
   const navigateToPly = useCallback(
     (nextPly: number, withSound = true) => {
       const clamped = Math.max(0, Math.min(game.moves.length, nextPly));
       clearPreview();
+      setVariationMoves([]);
+      setVariationEval(null);
+      setIsVariationSearching(false);
       if (clamped !== currentPly && withSound && clamped > 0) {
         const mv = game.moves[clamped - 1];
         playChessSound(soundForSan(mv.san, mv.captured), soundEnabled);
@@ -348,7 +390,14 @@ export function App() {
     }
 
     // Toggle off if already displaying best move for the current position
-    const activeFen = mode === 'free' ? freeFen : currentMove ? currentMove.fenAfter : game.initialFen;
+    const activeFen =
+      mode === 'free'
+        ? freeFen
+        : inVariation && variationFen
+          ? variationFen
+          : currentMove
+            ? currentMove.fenAfter
+            : game.initialFen;
     if (bestMoveShown && bestMoveResult && bestMoveResult.fen === activeFen) {
       setBestMoveShown(false);
       setBestMoveResult(null);
@@ -357,7 +406,7 @@ export function App() {
 
     // Check existing evaluation first (instant)
     const key = normalizeFenKey(activeFen);
-    const known = mode === 'free' ? liveEval : positions[key];
+    const known = mode === 'free' ? liveEval : inVariation ? variationEval : positions[key];
     const knownUci = known?.lines[0]?.pv[0];
     if (known && knownUci) {
       const san = uciToSan(activeFen, knownUci) ?? knownUci;
@@ -393,6 +442,8 @@ export function App() {
       const san = uciToSan(activeFen, uci) ?? uci;
       if (mode === 'free') {
         setLiveEval(evalRes);
+      } else if (inVariation) {
+        setVariationEval(evalRes);
       }
       setBestMoveResult({
         fen: activeFen,
@@ -414,6 +465,9 @@ export function App() {
     mode,
     activeRetryItem,
     freeFen,
+    inVariation,
+    variationFen,
+    variationEval,
     currentMove,
     game.initialFen,
     bestMoveShown,
@@ -448,24 +502,39 @@ export function App() {
       return;
     }
 
-    // In Review mode, preview the position right after playing the engine's best move
+    // In Review mode (including variations), actually play the best move into the variation line
     const sim = new Chess(fen);
     try {
       const mv = sim.move({ from, to, promotion });
       if (!mv) return;
       playChessSound(soundForSan(mv.san, mv.captured), soundEnabled);
-      setPvPreview({
-        fen: sim.fen(),
-        arrow: { from: mv.from, to: mv.to, color: '#22c55e' },
-      });
-      setActivePreviewKey('best-move-btn');
+      const uciPlayed = `${mv.from}${mv.to}${mv.promotion ?? ''}`;
+      const nextMainMove = !inVariation ? game.moves[currentPly] : null;
+      if (nextMainMove && nextMainMove.uci === uciPlayed) {
+        navigateToPly(currentPly + 1, false);
+        return;
+      }
+      setVariationMoves((prev) => [
+        ...prev,
+        {
+          fenBefore: fen,
+          fenAfter: sim.fen(),
+          san: mv.san,
+          from: mv.from,
+          to: mv.to,
+        },
+      ]);
+      setVariationEval(null);
       setBestMoveShown(false);
+      setBestMoveResult(null);
+      setPvPreview(null);
+      setActivePreviewKey(null);
     } catch {
       // ignore invalid move
     }
-  }, [bestMoveResult, mode, freeFen, soundEnabled]);
+  }, [bestMoveResult, mode, freeFen, soundEnabled, inVariation, game.moves, currentPly, navigateToPly]);
 
-  // Keyboard shortcuts: ← → Home End f b
+  // Keyboard shortcuts: ← → Home End f b Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
@@ -479,12 +548,23 @@ export function App() {
         return;
       }
       if (mode !== 'review') return;
+      if (e.key === 'Escape' && inVariation) {
+        e.preventDefault();
+        exitVariation();
+        return;
+      }
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        navigateToPly(currentPly - 1);
+        if (inVariation) {
+          setVariationMoves((prev) => prev.slice(0, -1));
+          setVariationEval(null);
+          clearPreview();
+        } else {
+          navigateToPly(currentPly - 1);
+        }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        navigateToPly(currentPly + 1);
+        if (!inVariation) navigateToPly(currentPly + 1);
       } else if (e.key === 'Home') {
         e.preventDefault();
         navigateToPly(0);
@@ -495,12 +575,12 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, currentPly, game.moves.length, navigateToPly, handleBestMoveClick]);
+  }, [mode, currentPly, game.moves.length, inVariation, exitVariation, clearPreview, navigateToPly, handleBestMoveClick]);
 
   const handleLoadPgn = async (pgn: string, autoAnalyze = true, playerColor?: 'w' | 'b') => {
     const loaded = parsePgnToGame(pgn);
     cancelBatchAnalysis();
-    clearPreview();
+    exitVariation();
     setGame(loaded);
     setCurrentPly(0);
     setFlipped(playerColor === 'b');
@@ -547,17 +627,73 @@ export function App() {
   const handleChangeMode = (nextMode: AppMode) => {
     clearPreview();
     if (nextMode === 'free') {
-      const baseFen = currentMove ? currentMove.fenAfter : game.initialFen;
+      const baseFen = inVariation && variationFen
+        ? variationFen
+        : currentMove
+          ? currentMove.fenAfter
+          : game.initialFen;
       setFreeFen(baseFen);
       setFreeHistory([baseFen]);
       setLiveEval(null);
+      setVariationMoves([]);
+      setVariationEval(null);
     } else if (nextMode === 'retry') {
+      setVariationMoves([]);
+      setVariationEval(null);
       setRetryShowHint(false);
       setRetryTempFen(null);
       setRetryFeedback({ kind: 'idle', message: '' });
       setRetryIndex(0);
     }
     setMode(nextMode);
+  };
+
+  // Drag/click pieces directly inside Review mode to explore "what-if" variations with live Stockfish eval
+  const handleReviewExploreMove = (from: string, to: string, promotion?: string): boolean => {
+    const baseFen = pvPreview
+      ? pvPreview.fen
+      : inVariation && variationFen
+        ? variationFen
+        : currentMove
+          ? currentMove.fenAfter
+          : game.initialFen;
+    const board = new Chess(baseFen);
+    try {
+      const mv = board.move({ from, to, promotion });
+      if (!mv) return false;
+      playChessSound(soundForSan(mv.san, mv.captured), soundEnabled);
+
+      const uci = `${mv.from}${mv.to}${mv.promotion ?? ''}`;
+      const nextMainMove = !inVariation && !pvPreview ? game.moves[currentPly] : null;
+
+      // Playing the actual next move in the game smoothly advances the game!
+      if (nextMainMove && nextMainMove.uci === uci) {
+        navigateToPly(currentPly + 1, false);
+        return true;
+      }
+
+      if (isAnalyzing) {
+        cancelBatchAnalysis();
+      }
+      setPvPreview(null);
+      setActivePreviewKey(null);
+      setBestMoveShown(false);
+      setBestMoveResult(null);
+      setVariationEval(null);
+      setVariationMoves((prev) => [
+        ...(pvPreview ? [] : prev),
+        {
+          fenBefore: baseFen,
+          fenAfter: board.fen(),
+          san: mv.san,
+          from: mv.from,
+          to: mv.to,
+        },
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   // Free analysis move handler
@@ -655,17 +791,21 @@ export function App() {
     if (mode === 'retry' && activeRetryItem) {
       return retryTempFen ?? activeRetryItem.move.fenBefore;
     }
+    if (inVariation && variationFen) return variationFen;
     return currentMove ? currentMove.fenAfter : game.initialFen;
-  }, [pvPreview, mode, freeFen, activeRetryItem, retryTempFen, currentMove, game.initialFen]);
+  }, [pvPreview, mode, freeFen, activeRetryItem, retryTempFen, inVariation, variationFen, currentMove, game.initialFen]);
 
   const currentBoardEval = useMemo<PositionEvaluation | null>(() => {
     if (mode === 'free') return liveEval;
     if (mode === 'retry' && activeRetryItem) {
       return retryTempFen ? activeRetryItem.evalBefore : null;
     }
+    if (inVariation) {
+      return variationEval ?? (variationFen ? positions[normalizeFenKey(variationFen)] ?? null : null);
+    }
     const key = normalizeFenKey(currentMove ? currentMove.fenAfter : game.initialFen);
     return positions[key] ?? null;
-  }, [mode, liveEval, activeRetryItem, retryTempFen, currentMove, game.initialFen, positions]);
+  }, [mode, liveEval, activeRetryItem, retryTempFen, inVariation, variationEval, variationFen, currentMove, game.initialFen, positions]);
 
   const boardArrows = useMemo(() => {
     if (pvPreview) return [pvPreview.arrow];
@@ -673,10 +813,11 @@ export function App() {
       bestMoveShown && bestMoveResult && bestMoveResult.fen === displayFen
         ? bestMoveResult.uci
         : null;
-    if (mode === 'free') {
+    if (mode === 'free' || inVariation) {
+      const sourceEval = mode === 'free' ? liveEval : variationEval;
       const arr: Array<{ from: string; to: string; color: string }> = [];
-      const top = activeBest ?? liveEval?.lines[0]?.pv[0];
-      const second = liveEval?.lines[1]?.pv[0];
+      const top = activeBest ?? sourceEval?.lines[0]?.pv[0];
+      const second = sourceEval?.lines[1]?.pv[0];
       if (top && top.length >= 4) {
         arr.push({ from: top.slice(0, 2), to: top.slice(2, 4), color: '#22c55e' });
       }
@@ -717,7 +858,9 @@ export function App() {
     bestMoveResult,
     displayFen,
     mode,
+    inVariation,
     liveEval,
+    variationEval,
     activeRetryItem,
     retryFeedback.kind,
     currentPlyAnalysis,
@@ -740,13 +883,18 @@ export function App() {
   }, [pvPreview, mode, activeRetryItem, retryFeedback.kind, bestMoveShown, bestMoveResult, displayFen]);
 
   const boardLastMove = useMemo(() => {
-    if (pvPreview || mode === 'free') return null;
-    if (mode === 'retry') return null;
+    if (pvPreview || mode === 'free' || mode === 'retry') return null;
+    if (inVariation) {
+      const last = variationMoves[variationMoves.length - 1];
+      return { from: last.from, to: last.to };
+    }
     return currentMove ? { from: currentMove.from, to: currentMove.to } : null;
-  }, [pvPreview, mode, currentMove]);
+  }, [pvPreview, mode, inVariation, variationMoves, currentMove]);
 
   const badgeClassification =
-    !pvPreview && mode === 'review' && currentPlyAnalysis ? currentPlyAnalysis.classification : null;
+    !pvPreview && !inVariation && mode === 'review' && currentPlyAnalysis
+      ? currentPlyAnalysis.classification
+      : null;
   const badgeSquare = badgeClassification && currentMove ? currentMove.to : null;
 
   const startWhiteWin = useMemo(() => {
@@ -832,6 +980,11 @@ export function App() {
                 </span>
               )}
             </div>
+            {inVariation && (
+              <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                Exploring Variation (Live Engine)
+              </span>
+            )}
             {mode === 'free' && (
               <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                 Free Analysis — drag pieces
@@ -849,7 +1002,7 @@ export function App() {
             <EvalBar
               score={currentBoardEval?.lines[0]?.score}
               flipped={flipped}
-              isAnalyzing={isAnalyzing || isLiveSearching}
+              isAnalyzing={isAnalyzing || isLiveSearching || isVariationSearching}
             />
             <ChessBoardPane
               fen={displayFen}
@@ -858,10 +1011,16 @@ export function App() {
               classification={badgeClassification}
               classificationSquare={badgeSquare}
               arrows={boardArrows}
-              interactive={mode === 'free' || (mode === 'retry' && Boolean(activeRetryItem))}
+              interactive={mode === 'review' || mode === 'free' || (mode === 'retry' && Boolean(activeRetryItem))}
               hintSquare={hintSquare}
               bestMoveSquares={bestMoveSquares}
-              onMoveAttempt={mode === 'free' ? handleFreeMove : handleRetryMove}
+              onMoveAttempt={
+                mode === 'free'
+                  ? handleFreeMove
+                  : mode === 'retry'
+                    ? handleRetryMove
+                    : handleReviewExploreMove
+              }
             />
           </div>
 
@@ -1014,7 +1173,7 @@ export function App() {
                   className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-emerald-500"
                 >
                   <Play className="h-3 w-3" />
-                  {mode === 'free' ? 'Play Move' : 'Preview'}
+                  Play Move
                 </button>
                 <button
                   type="button"
@@ -1031,8 +1190,49 @@ export function App() {
             </div>
           )}
 
+          {/* Active variation strip when exploring moves mid-analysis */}
+          {inVariation && (
+            <div className="flex w-full max-w-[640px] flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="shrink-0 font-semibold text-sky-300">Your line:</span>
+                {variationMoves.map((vm, idx) => (
+                  <span
+                    key={`${vm.fenAfter}-${idx}`}
+                    className="rounded bg-slate-900/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-100"
+                  >
+                    {vm.san}
+                  </span>
+                ))}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVariationMoves((prev) => prev.slice(0, -1));
+                    setVariationEval(null);
+                    clearPreview();
+                  }}
+                  className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700"
+                  title="Undo last variation move (←)"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={exitVariation}
+                  className="rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-sky-500"
+                  title="Return to main game (Esc)"
+                >
+                  Back to Game
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Review-mode quick reminder when viewing a bad move */}
           {mode === 'review' &&
+            !inVariation &&
             !bestMoveShown &&
             currentPlyAnalysis &&
             CLASSIFICATION_META[currentPlyAnalysis.classification].isBad &&
@@ -1063,7 +1263,7 @@ export function App() {
             )}
 
           <div className="hidden sm:block text-center font-mono text-[10px] text-slate-500">
-            Shortcuts: ← → moves • Home/End start/end • B best move • F flip
+            Drag any piece to explore • ← → moves • Esc back to game • B best move • F flip
           </div>
         </section>
 
@@ -1160,8 +1360,16 @@ export function App() {
 
                   <EngineLines
                     evaluation={currentBoardEval}
-                    fen={mode === 'free' ? freeFen : currentMove ? currentMove.fenAfter : game.initialFen}
-                    isLive={mode === 'free' && isLiveSearching}
+                    fen={
+                      mode === 'free'
+                        ? freeFen
+                        : inVariation && variationFen
+                          ? variationFen
+                          : currentMove
+                            ? currentMove.fenAfter
+                            : game.initialFen
+                    }
+                    isLive={(mode === 'free' && isLiveSearching) || (inVariation && isVariationSearching)}
                     onPreviewPosition={setPvPreview}
                     activePreviewKey={activePreviewKey}
                     onSelectPreviewKey={setActivePreviewKey}
