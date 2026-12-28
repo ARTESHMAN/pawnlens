@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   AlertCircle,
@@ -94,10 +94,11 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
     message: string;
   }>({ kind: 'idle', message: '' });
 
-  // Ask ACI state
+  // Ask ACI state with stale-response cancellation guard
   const [aciLoading, setAciLoading] = useState(false);
   const [aciError, setAciError] = useState<string | null>(null);
   const [aciResult, setAciResult] = useState<AciAnalysisResult | null>(null);
+  const aciAbortRef = useRef<AbortController | null>(null);
 
   // Fetch puzzles JSON once
   useEffect(() => {
@@ -150,6 +151,8 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
   const puzzle = filteredPuzzles[currentIndex] ?? null;
 
   const resetPuzzleUi = useCallback(() => {
+    aciAbortRef.current?.abort();
+    aciAbortRef.current = null;
     setSolvedCurrent(false);
     setRevealedCurrent(false);
     setShowHint(false);
@@ -288,15 +291,25 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
 
   const handleAskAci = async () => {
     if (!puzzle) return;
+    aciAbortRef.current?.abort();
+    const controller = new AbortController();
+    aciAbortRef.current = controller;
     setAciLoading(true);
     setAciError(null);
     try {
-      const res = await analyzeWithACI(puzzle.fen, 3);
-      setAciResult(res);
+      const res = await analyzeWithACI(puzzle.fen, 3, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setAciResult(res);
+      }
     } catch (err) {
-      setAciError(err instanceof Error ? err.message : 'Failed to run ACI v3 inference.');
+      if (!controller.signal.aborted && (err as Error)?.name !== 'AbortError') {
+        setAciError(err instanceof Error ? err.message : 'Failed to run ACI v3 inference.');
+      }
     } finally {
-      setAciLoading(false);
+      if (aciAbortRef.current === controller) {
+        aciAbortRef.current = null;
+        setAciLoading(false);
+      }
     }
   };
 

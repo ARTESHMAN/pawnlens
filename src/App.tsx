@@ -24,9 +24,10 @@ import type {
 } from './types/chess';
 import { CLASSIFICATION_META } from './types/chess';
 import { StockfishWorkerEngine } from './engine/stockfishWorker';
+import { disposeAciWorker } from './engine/aciEngine';
 import { normalizeFenKey } from './engine/uci';
 import { parseFenToGame, parsePgnToGame, uciToSan } from './analysis/pgn';
-import { evalToCp, formatEval, winPercent } from './analysis/metrics';
+import { evalToCp, formatEval, winPercent, winPercentForSide } from './analysis/metrics';
 import { analyzeGame, buildCacheKey, buildGameAnalysis } from './analysis/pipeline';
 import {
   findLatestCachedAnalysisForGame,
@@ -48,7 +49,11 @@ import { CoachPanel } from './components/CoachPanel';
 import { RetryMode, type RetrySideFilter } from './components/RetryMode';
 import { ImportPanel } from './components/ImportPanel';
 import { AciPanel } from './components/AciPanel';
-import { PuzzleMode } from './components/PuzzleMode';
+import { TablebaseCard } from './components/TablebaseCard';
+import { TrainingHub } from './features/training/TrainingHub';
+import { BotMode } from './features/bot/BotMode';
+import { AnalyticsDashboard } from './features/analytics/AnalyticsDashboard';
+import { OnlineMode } from './features/online/OnlineMode';
 
 const DEFAULT_DEPTH = 14;
 const USERNAME_STORAGE_KEY = 'pawnlens:chesscom-username';
@@ -69,6 +74,7 @@ export function App() {
   const [mode, setMode] = useState<AppMode>('review');
   const [rightTab, setRightTab] = useState<RightTab>('review');
   const [depth, setDepth] = useState(DEFAULT_DEPTH);
+  const [multiPv, setMultiPv] = useState(3);
 
   // Chess.com saved username & cached games indicator
   const [chesscomUsername, setChesscomUsername] = useState<string>(readStoredUsername);
@@ -141,6 +147,7 @@ export function App() {
       abortRef.current?.abort();
       liveAbortRef.current?.abort();
       engine.dispose();
+      disposeAciWorker();
       engineRef.current = null;
     };
   }, []);
@@ -246,7 +253,7 @@ export function App() {
 
       try {
         const result = await analyzeGame(targetGame, engine, targetDepth, {
-          multiPv: 3,
+          multiPv,
           existingPositions: seedPositions,
           signal: controller.signal,
           onProgress: (prog) => {
@@ -255,8 +262,11 @@ export function App() {
               total: prog.total,
               currentDepth: prog.currentDepth,
             });
-            setPositions(prog.positions);
-            setAnalysis(buildGameAnalysis(targetGame, prog.positions, targetDepth));
+            // Avoid redundant double buildGameAnalysis on intermediate depth ticks
+            if (prog.partialAnalyses.length > 0) {
+              setPositions(prog.positions);
+              setAnalysis(buildGameAnalysis(targetGame, prog.positions, targetDepth));
+            }
           },
         });
         setPositions(result.positions);
@@ -331,7 +341,7 @@ export function App() {
       .evaluatePosition(
         liveTargetFen,
         depth,
-        3,
+        multiPv,
         (partial) => {
           if (!controller.signal.aborted) {
             setEvalTarget(partial);
@@ -360,7 +370,7 @@ export function App() {
     };
     // Note: intentionally omit `positions` so completing one live eval doesn't re-trigger immediately
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, liveTargetFen, depth, isAnalyzing, cancelBatchAnalysis]);
+  }, [mode, liveTargetFen, depth, multiPv, isAnalyzing, cancelBatchAnalysis]);
 
   const navigateToPly = useCallback(
     (nextPly: number, withSound = true) => {
@@ -539,7 +549,7 @@ export function App() {
   // Keyboard shortcuts: ← → Home End f b Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (mode === 'puzzles') return;
+      if (mode === 'puzzles' || mode === 'bot' || mode === 'analytics' || mode === 'online') return;
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (e.key.toLowerCase() === 'f') {
@@ -583,6 +593,7 @@ export function App() {
   const handleLoadPgn = async (pgn: string, autoAnalyze = true, playerColor?: 'w' | 'b') => {
     const loaded = parsePgnToGame(pgn);
     cancelBatchAnalysis();
+    void engineRef.current?.newGame?.();
     exitVariation();
     setGame(loaded);
     setCurrentPly(0);
@@ -640,7 +651,7 @@ export function App() {
       setLiveEval(null);
       setVariationMoves([]);
       setVariationEval(null);
-    } else if (nextMode === 'retry' || nextMode === 'puzzles') {
+    } else if (nextMode === 'retry' || nextMode === 'puzzles' || nextMode === 'bot' || nextMode === 'analytics' || nextMode === 'online') {
       setVariationMoves([]);
       setVariationEval(null);
       setRetryShowHint(false);
@@ -726,12 +737,17 @@ export function App() {
       const uci = `${mv.from}${mv.to}${mv.promotion ?? ''}`;
       const bestUci = activeRetryItem.bestMoveUci;
 
-      // Accept exact engine best move OR any move matching the top PV line / PV1 equal-ish move
-      const altGood = activeRetryItem.evalBefore.lines.some(
-        (l, idx) => idx === 0 && l.pv[0] === uci,
-      );
+      // Accept exact engine best move OR any top-3 PV line within 1.5% win chance of best
+      const bestLineScore = activeRetryItem.evalBefore.lines[0]?.score;
+      const matchingLine = activeRetryItem.evalBefore.lines.find((l) => l.pv[0] === uci);
+      const isEqualBest =
+        bestLineScore && matchingLine
+          ? winPercentForSide(bestLineScore, activeRetryItem.move.color) -
+              winPercentForSide(matchingLine.score, activeRetryItem.move.color) <=
+            1.5
+          : false;
 
-      if (uci === bestUci || altGood) {
+      if (uci === bestUci || isEqualBest) {
         playChessSound('correct', soundEnabled);
         setSolvedPlies((prev) => new Set(prev).add(activeRetryItem.ply));
         setRetryTempFen(board.fen());
@@ -801,7 +817,7 @@ export function App() {
   const currentBoardEval = useMemo<PositionEvaluation | null>(() => {
     if (mode === 'free') return liveEval;
     if (mode === 'retry' && activeRetryItem) {
-      return retryTempFen ? activeRetryItem.evalBefore : null;
+      return retryTempFen ? activeRetryItem.evalAfter : null;
     }
     if (inVariation) {
       return variationEval ?? (variationFen ? positions[normalizeFenKey(variationFen)] ?? null : null);
@@ -965,7 +981,22 @@ export function App() {
       )}
 
       {mode === 'puzzles' ? (
-        <PuzzleMode soundEnabled={soundEnabled} />
+        <TrainingHub soundEnabled={soundEnabled} currentAnalysis={analysis} />
+      ) : mode === 'bot' ? (
+        <BotMode
+          soundEnabled={soundEnabled}
+          onAnalyzeFinishedGame={(pgn, color) => void handleLoadPgn(pgn, true, color)}
+        />
+      ) : mode === 'analytics' ? (
+        <AnalyticsDashboard
+          username={chesscomUsername}
+          onLaunchTraining={() => handleChangeMode('puzzles')}
+        />
+      ) : mode === 'online' ? (
+        <OnlineMode
+          soundEnabled={soundEnabled}
+          onAnalyzeFinishedGame={(pgn, color) => void handleLoadPgn(pgn, true, color)}
+        />
       ) : (
       <main className="mx-auto grid w-full max-w-[1360px] flex-1 grid-cols-1 gap-5 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_420px]">
         {/* Left: Board + Eval Bar + Player Bars + Controls */}
@@ -1376,9 +1407,24 @@ export function App() {
                             : game.initialFen
                     }
                     isLive={(mode === 'free' && isLiveSearching) || (inVariation && isVariationSearching)}
+                    multiPv={multiPv}
+                    onChangeMultiPv={setMultiPv}
                     onPreviewPosition={setPvPreview}
                     activePreviewKey={activePreviewKey}
                     onSelectPreviewKey={setActivePreviewKey}
+                  />
+
+                  <TablebaseCard
+                    fen={
+                      mode === 'free'
+                        ? freeFen
+                        : inVariation && variationFen
+                          ? variationFen
+                          : currentMove
+                            ? currentMove.fenAfter
+                            : game.initialFen
+                    }
+                    onPreviewPosition={setPvPreview}
                   />
 
                   <AciPanel

@@ -96,13 +96,9 @@ export class MultiPvCollector {
   private maxDepth = 0;
 
   update(info: ParsedUciInfo): void {
-    // Skip bound-only aspiration lines when a real exact score at equal/greater depth exists
     const existing = this.byMultipv.get(info.multipv);
-    if (
-      (info.isLowerbound || info.isUpperbound) &&
-      existing &&
-      existing.depth >= info.depth
-    ) {
+    // Never overwrite an exact score with an aspiration lowerbound/upperbound score
+    if ((info.isLowerbound || info.isUpperbound) && existing) {
       return;
     }
     if (!existing || info.depth >= existing.depth) {

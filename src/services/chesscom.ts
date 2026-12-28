@@ -80,14 +80,25 @@ const MONTH_NAMES = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
+const archiveCache = new Map<string, MonthlyArchiveOption[]>();
+const monthlyGamesCache = new Map<string, ChessComGameItem[]>();
+
 /**
  * Fetches the list of available monthly game archives for a Chess.com username,
- * sorted newest-first.
+ * sorted newest-first. Cached in memory so switching UI tabs never re-fetches.
  */
-export async function fetchPlayerArchives(username: string): Promise<MonthlyArchiveOption[]> {
+export async function fetchPlayerArchives(
+  username: string,
+  forceRefresh = false,
+): Promise<MonthlyArchiveOption[]> {
   const cleanUser = username.trim().toLowerCase();
   if (!cleanUser || !/^[a-z0-9_-]{2,32}$/i.test(cleanUser)) {
     throw new ChessComImportError('Please enter a valid Chess.com username.');
+  }
+
+  if (!forceRefresh) {
+    const cached = archiveCache.get(cleanUser);
+    if (cached) return cached;
   }
 
   const data = await fetchPubApiJson<{ archives?: string[] }>(
@@ -111,16 +122,32 @@ export async function fetchPlayerArchives(username: string): Promise<MonthlyArch
     });
   }
 
-  return parsed.reverse();
+  const sorted = parsed.reverse();
+  archiveCache.set(cleanUser, sorted);
+  return sorted;
 }
 
 /**
- * Fetches games for a given monthly archive, newest-first.
+ * Fetches games for a given monthly archive, newest-first. Cached in memory.
  */
-export async function fetchMonthlyGames(archive: MonthlyArchiveOption): Promise<ChessComGameItem[]> {
+export async function fetchMonthlyGames(
+  archive: MonthlyArchiveOption,
+  forceRefresh = false,
+): Promise<ChessComGameItem[]> {
+  if (!forceRefresh) {
+    const cached = monthlyGamesCache.get(archive.path);
+    if (cached) return cached;
+  }
   const data = await fetchPubApiJson<{ games?: ChessComGameItem[] }>(archive.path);
   const games = (data.games ?? []).filter((g) => Boolean(g.pgn) && (!g.rules || g.rules === 'chess'));
-  return games.sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
+  const sorted = games.sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
+  monthlyGamesCache.set(archive.path, sorted);
+  return sorted;
+}
+
+export function clearChessComCache(): void {
+  archiveCache.clear();
+  monthlyGamesCache.clear();
 }
 
 export function formatTimeControl(tc?: string): string {

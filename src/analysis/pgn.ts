@@ -183,3 +183,35 @@ export function splitMultiPgn(text: string): string[] {
     .filter(Boolean);
   return parts.length > 0 ? parts : [normalized];
 }
+
+/**
+ * Replays a slice of UCI moves starting from `fen` and returns the resulting FEN
+ * and the last move's `{ from, to, san }`, or `null` if invalid.
+ * Shared across Stockfish PV previews and ACI v3 policy previews.
+ */
+export function simulateUciLine(
+  fen: string,
+  uciMoves: string[],
+  endIndex = uciMoves.length - 1,
+): { fen: string; from: string; to: string; san: string } | null {
+  if (uciMoves.length === 0 || endIndex < 0) return null;
+  const sim = new Chess(fen);
+  let last: { from: string; to: string; san: string } | null = null;
+  const limit = Math.min(endIndex, uciMoves.length - 1);
+  for (let i = 0; i <= limit; i++) {
+    const uci = uciMoves[i];
+    if (!uci || uci.length < 4) break;
+    try {
+      const mv = sim.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      if (!mv) break;
+      last = { from: mv.from, to: mv.to, san: mv.san };
+    } catch {
+      break;
+    }
+  }
+  return last ? { fen: sim.fen(), ...last } : null;
+}

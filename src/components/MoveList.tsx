@@ -16,6 +16,7 @@ interface MoveRow {
 }
 
 export function MoveList({ moves, analysesByPly, currentPly, onSelectPly }: MoveListProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
 
   const rows = useMemo<MoveRow[]>(() => {
@@ -33,7 +34,16 @@ export function MoveList({ moves, analysesByPly, currentPly, onSelectPly }: Move
   }, [moves]);
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const container = containerRef.current;
+    const btn = activeRef.current;
+    if (!container || !btn) return;
+    const top = btn.offsetTop;
+    const bottom = top + btn.offsetHeight;
+    if (top < container.scrollTop) {
+      container.scrollTop = Math.max(0, top - 8);
+    } else if (bottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = bottom - container.clientHeight + 8;
+    }
   }, [currentPly]);
 
   if (moves.length === 0) {
@@ -73,6 +83,13 @@ export function MoveList({ moves, analysesByPly, currentPly, onSelectPly }: Move
             </span>
           )}
           <span className="truncate font-semibold">{move.san}</span>
+          {move.comment && (
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400"
+              title={move.comment}
+              aria-label={`Comment: ${move.comment}`}
+            />
+          )}
         </span>
         {move.clock && (
           <span className="shrink-0 text-[10px] text-slate-500">{move.clock}</span>
@@ -83,7 +100,7 @@ export function MoveList({ moves, analysesByPly, currentPly, onSelectPly }: Move
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#12161f] p-2">
-      <div className="max-h-56 overflow-y-auto pr-1">
+      <div ref={containerRef} className="relative max-h-56 overflow-y-auto pr-1">
         <div className="space-y-0.5">
           {rows.map((row) => (
             <div

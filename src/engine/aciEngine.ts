@@ -165,57 +165,84 @@ export function maskPolicyLogits(
     .slice(0, Math.max(1, topK));
 }
 
-// ---------- Lazy singleton ONNX Runtime session ----------
+// ---------- Dedicated Web Worker ONNX Runtime bridge ----------
 
-type OrtModule = typeof import('onnxruntime-web/wasm');
-type OrtSession = import('onnxruntime-web/wasm').InferenceSession;
+interface WorkerSuccess {
+  id: number;
+  ok: true;
+  rawValue: number;
+  policyLogits: Float32Array;
+}
 
-let ortPromise: Promise<OrtModule> | null = null;
-let sessionPromise: Promise<OrtSession> | null = null;
-let inferenceChain: Promise<unknown> = Promise.resolve();
+interface WorkerFailure {
+  id: number;
+  ok: false;
+  error: string;
+}
+
+type WorkerReply = WorkerSuccess | WorkerFailure;
+
+interface PendingJob {
+  resolve: (value: { rawValue: number; policyLogits: Float32Array }) => void;
+  reject: (err: unknown) => void;
+}
+
+let workerInstance: Worker | null = null;
+let nextRequestId = 1;
+const pendingJobs = new Map<number, PendingJob>();
 const resultCache = new Map<string, { rawValue: number; policyLogits: Float32Array }>();
 
-async function loadOrt(): Promise<OrtModule> {
-  if (!ortPromise) {
-    ortPromise = import('onnxruntime-web/wasm').then((ort) => {
-      // Serve WASM runtime files locally from public/ort/ (no CDN, no COOP/COEP required)
-      ort.env.wasm.wasmPaths = '/ort/';
-      ort.env.wasm.numThreads = 1;
-      return ort;
-    });
+function getAciWorker(): Worker {
+  if (typeof Worker === 'undefined') {
+    throw new Error('Web Workers are not available in this environment.');
   }
-  return ortPromise;
+  if (!workerInstance) {
+    const worker = new Worker(new URL('./aciWorker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (event: MessageEvent<WorkerReply>) => {
+      const msg = event.data;
+      const pending = pendingJobs.get(msg.id);
+      if (!pending) return;
+      pendingJobs.delete(msg.id);
+      if (msg.ok) {
+        pending.resolve({ rawValue: msg.rawValue, policyLogits: msg.policyLogits });
+      } else {
+        pending.reject(new Error(msg.error));
+      }
+    };
+    worker.onerror = (event) => {
+      const err = new Error(`ACI v3 worker error: ${event.message || 'failed to load'}`);
+      for (const job of pendingJobs.values()) {
+        job.reject(err);
+      }
+      pendingJobs.clear();
+      workerInstance?.terminate();
+      workerInstance = null;
+    };
+    workerInstance = worker;
+  }
+  return workerInstance;
 }
 
-async function getAciSession(): Promise<{ ort: OrtModule; session: OrtSession }> {
-  const ort = await loadOrt();
-  if (!sessionPromise) {
-    sessionPromise = ort.InferenceSession.create(ACI_MODEL_URL, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    }).catch((err) => {
-      // Reset so subsequent attempts can retry cleanly
-      sessionPromise = null;
-      throw err;
-    });
-  }
-  const session = await sessionPromise;
-  return { ort, session };
-}
-
-function enqueue<T>(task: () => Promise<T>): Promise<T> {
-  const next = inferenceChain.then(task, task);
-  inferenceChain = next.catch(() => {});
-  return next;
+export interface AciAnalyzeOptions {
+  signal?: AbortSignal;
 }
 
 /**
- * Runs the ACI v3 INT8 multi-task chess ResNet on `fen` and returns:
+ * Runs the ACI v3 INT8 multi-task chess ResNet on `fen` inside a dedicated Web Worker
+ * (never blocking the main UI thread) and returns:
  * - `evalCp`: approximate centipawns from White's perspective (`value * 1000`)
  * - `rawValue`: raw tanh value output in `[-1, 1]`
  * - `topMoves`: top K legal moves with masked softmax probabilities
  */
-export async function analyzeWithACI(fen: string, topK = 5): Promise<AciAnalysisResult> {
+export async function analyzeWithACI(
+  fen: string,
+  topK = 5,
+  options?: AciAnalyzeOptions,
+): Promise<AciAnalysisResult> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('ACI analysis aborted', 'AbortError');
+  }
+
   const cacheKey = fen.trim().split(/\s+/).slice(0, 4).join(' ');
   const cached = resultCache.get(cacheKey);
   if (cached) {
@@ -226,54 +253,46 @@ export async function analyzeWithACI(fen: string, topK = 5): Promise<AciAnalysis
     };
   }
 
-  return enqueue(async () => {
-    // Re-check cache after waiting in queue
-    const cachedLater = resultCache.get(cacheKey);
-    if (cachedLater) {
-      return {
-        evalCp: Math.round(cachedLater.rawValue * 1000),
-        rawValue: cachedLater.rawValue,
-        topMoves: maskPolicyLogits(fen, cachedLater.policyLogits, topK),
+  const worker = getAciWorker();
+  const boardData = encodeFenToBoardTensor(fen);
+  const id = nextRequestId++;
+
+  const raw = await new Promise<{ rawValue: number; policyLogits: Float32Array }>(
+    (resolve, reject) => {
+      const onAbort = () => {
+        if (pendingJobs.delete(id)) {
+          reject(new DOMException('ACI analysis aborted', 'AbortError'));
+        }
       };
-    }
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
 
-    const { ort, session } = await getAciSession();
-    const boardData = encodeFenToBoardTensor(fen);
-    const inputTensor = new ort.Tensor('float32', boardData, [1, 18, 8, 8]);
+      pendingJobs.set(id, {
+        resolve: (val) => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        reject: (err) => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      });
 
-    const inputName = session.inputNames.includes('board_tensor')
-      ? 'board_tensor'
-      : session.inputNames[0];
-    const outputs = await session.run({ [inputName]: inputTensor });
+      worker.postMessage({ id, boardData }, [boardData.buffer]);
+    },
+  );
 
-    const valueTensor = outputs.value ?? outputs[session.outputNames[0]];
-    const policyTensor = outputs.policy_logits ?? outputs[session.outputNames[1]];
-    if (!valueTensor || !policyTensor) {
-      throw new Error(
-        `Unexpected ACI v3 outputs: [${Object.keys(outputs).join(', ')}]`,
-      );
-    }
+  // Keep cache bounded so long sessions don't grow unbounded
+  if (resultCache.size > 300) {
+    const oldest = resultCache.keys().next().value;
+    if (oldest) resultCache.delete(oldest);
+  }
+  resultCache.set(cacheKey, raw);
 
-    const rawValue = Math.max(-1, Math.min(1, Number(valueTensor.data[0] ?? 0)));
-    const policyRaw = policyTensor.data as Float32Array;
-    const policyCopy = new Float32Array(policyRaw.length);
-    for (let i = 0; i < policyRaw.length; i++) {
-      policyCopy[i] = Number(policyRaw[i]);
-    }
-
-    // Keep cache bounded so long sessions don't grow unbounded
-    if (resultCache.size > 300) {
-      const oldest = resultCache.keys().next().value;
-      if (oldest) resultCache.delete(oldest);
-    }
-    resultCache.set(cacheKey, { rawValue, policyLogits: policyCopy });
-
-    return {
-      evalCp: Math.round(rawValue * 1000),
-      rawValue,
-      topMoves: maskPolicyLogits(fen, policyCopy, topK),
-    };
-  });
+  return {
+    evalCp: Math.round(raw.rawValue * 1000),
+    rawValue: raw.rawValue,
+    topMoves: maskPolicyLogits(fen, raw.policyLogits, topK),
+  };
 }
 
 /**
@@ -283,4 +302,16 @@ export function formatAciEval(evalCp: number): string {
   const pawns = evalCp / 100;
   if (Math.abs(pawns) < 0.005) return '0.00';
   return pawns > 0 ? `+${pawns.toFixed(2)}` : pawns.toFixed(2);
+}
+
+/**
+ * Disposes the background ACI Web Worker and clears pending requests.
+ */
+export function disposeAciWorker(): void {
+  for (const job of pendingJobs.values()) {
+    job.reject(new DOMException('ACI worker disposed', 'AbortError'));
+  }
+  pendingJobs.clear();
+  workerInstance?.terminate();
+  workerInstance = null;
 }

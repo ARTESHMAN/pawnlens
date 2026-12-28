@@ -94,7 +94,7 @@ export function buildGameAnalysis(
     const bestMoveUci = evalBefore.lines[0]?.pv[0] ?? null;
     const bestMoveSan = uciToSan(move.fenBefore, bestMoveUci);
 
-    const bookHit = stillInBook ? lookupBookMove(sanHistory, game.initialFen) : null;
+    const bookHit = stillInBook ? lookupBookMove(sanHistory, game.initialFen, move.fenAfter) : null;
     if (!bookHit) {
       stillInBook = false;
     }
@@ -155,6 +155,7 @@ export function buildGameAnalysis(
         whiteWinBefore: a.whiteWinBefore,
         whiteWinAfter: a.whiteWinAfter,
         isForced: a.classification === 'forced',
+        ply: a.ply,
       })),
       allWhiteWins,
     );
@@ -259,13 +260,14 @@ export async function analyzeGame(
       depth,
       multiPv,
       (partial) => {
+        // Avoid expensive full-game buildGameAnalysis rebuilds on every intermediate depth tick
         options.onProgress?.({
           completed,
           total: uniqueFens.length,
           currentFen: item.fen,
           currentDepth: partial.depth,
           positions: { ...positions },
-          partialAnalyses: buildGameAnalysis(game, positions, depth).analyses,
+          partialAnalyses: [],
         });
       },
       options.signal,

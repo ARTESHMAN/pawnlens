@@ -287,7 +287,7 @@ export interface ChessComGameItem {
   black: { username: string; rating: number; result: string };
 }
 
-export type AppMode = 'review' | 'free' | 'retry' | 'puzzles';
+export type AppMode = 'review' | 'free' | 'retry' | 'puzzles' | 'bot' | 'analytics' | 'online';
 export type RightTab = 'review' | 'coach' | 'import';
 
 export interface PuzzleItem {

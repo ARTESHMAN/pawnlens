@@ -81,7 +81,7 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
       expectedPointsLost <= 0.02 &&
       moverWinBefore < 95 &&
       moverWinAfter >= 45 &&
-      (ctx.isSacrificeOverride ?? false);
+      (ctx.isSacrificeOverride ?? isNonPawnPieceSacrifice(move));
     if (!isOpeningSac) {
       return 'book';
     }

@@ -1,5 +1,8 @@
 import {
+  BarChart3,
+  Bot,
   Cpu,
+  Globe,
   Pause,
   Play,
   Puzzle,
@@ -7,10 +10,12 @@ import {
   ShieldCheck,
   Sliders,
   UserCircle2,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { AppMode } from '../types/chess';
+import { useI18n } from '../i18n';
 
 interface GameHeaderProps {
   mode: AppMode;
@@ -47,6 +52,7 @@ export function GameHeader({
   onToggleSound,
   onOpenMyGames,
 }: GameHeaderProps) {
+  const { lang, toggleLang, t } = useI18n();
   const pct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
   return (
@@ -59,13 +65,13 @@ export function GameHeader({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-sm font-extrabold tracking-tight text-white">PawnLens</h1>
+              <h1 className="text-sm font-extrabold tracking-tight text-white">{t.appName}</h1>
               <span
                 className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300"
                 title="Offline post-game study tool only — not for live online games"
               >
                 <ShieldCheck className="h-3 w-3" />
-                Post-Game Study
+                {t.postGameStudy}
               </span>
             </div>
             <p className="truncate text-[11px] text-slate-400">
@@ -75,18 +81,27 @@ export function GameHeader({
         </div>
 
         {/* Mode Switcher */}
-        <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0e14] p-1">
+        <div
+          className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0e14] p-1"
+          role="tablist"
+          aria-label="App modes"
+        >
           {(
             [
-              { id: 'review', label: 'Review', icon: Cpu },
-              { id: 'free', label: 'Free Analysis', icon: Sliders },
-              { id: 'retry', label: 'Retry Mistakes', icon: RotateCcw },
-              { id: 'puzzles', label: 'Puzzles', icon: Puzzle },
+              { id: 'review', label: t.modes.review, icon: Cpu },
+              { id: 'free', label: t.modes.free, icon: Sliders },
+              { id: 'retry', label: t.modes.retry, icon: RotateCcw },
+              { id: 'puzzles', label: t.modes.puzzles, icon: Puzzle },
+              { id: 'bot', label: t.modes.bot, icon: Bot },
+              { id: 'analytics', label: t.modes.analytics, icon: BarChart3 },
+              { id: 'online', label: t.modes.online, icon: Users },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
+              role="tab"
+              aria-selected={mode === id}
               onClick={() => onChangeMode(id)}
               className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                 mode === id
@@ -114,9 +129,9 @@ export function GameHeader({
             </span>
           </button>
 
-          <div className="hidden md:flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b0e14] px-2.5 py-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Depth
+          <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0b0e14] px-2 py-1">
+            <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              {t.controls.depth}
             </span>
             <input
               type="range"
@@ -124,13 +139,24 @@ export function GameHeader({
               max={20}
               value={depth}
               onChange={(e) => onChangeDepth(Number(e.target.value))}
-              className="h-1.5 w-20 accent-emerald-500"
+              className="h-1.5 w-16 sm:w-20 accent-emerald-500"
               aria-label="Engine depth"
             />
             <span className="w-5 text-right font-mono text-xs font-bold text-emerald-300">
               {depth}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="flex h-8 items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0e14] px-2 text-[11px] font-bold text-slate-300 transition hover:border-slate-600 hover:text-white"
+            title="Switch language (English / فارسی)"
+            aria-label="Switch language"
+          >
+            <Globe className="h-3.5 w-3.5 text-sky-400" />
+            <span>{lang === 'en' ? 'FA' : 'EN'}</span>
+          </button>
 
           {isAnalyzing ? (
             <button

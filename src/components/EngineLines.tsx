@@ -1,12 +1,13 @@
-import { Chess } from 'chess.js';
 import type { PositionEvaluation, PvLine } from '../types/chess';
 import { formatEval } from '../analysis/metrics';
-import { uciPvToSan } from '../analysis/pgn';
+import { simulateUciLine, uciPvToSan } from '../analysis/pgn';
 
 interface EngineLinesProps {
   evaluation: PositionEvaluation | null | undefined;
   fen: string;
   isLive?: boolean;
+  multiPv?: number;
+  onChangeMultiPv?: (value: number) => void;
   onPreviewPosition?: (preview: { fen: string; arrow: { from: string; to: string; color: string } } | null) => void;
   activePreviewKey?: string | null;
   onSelectPreviewKey?: (key: string | null) => void;
@@ -16,6 +17,8 @@ export function EngineLines({
   evaluation,
   fen,
   isLive,
+  multiPv = 3,
+  onChangeMultiPv,
   onPreviewPosition,
   activePreviewKey,
   onSelectPreviewKey,
@@ -30,29 +33,11 @@ export function EngineLines({
       onSelectPreviewKey?.(null);
       return;
     }
-    const sim = new Chess(fen);
-    let lastFrom = '';
-    let lastTo = '';
-    for (let i = 0; i <= stepIndex; i++) {
-      const uci = line.pv[i];
-      if (!uci || uci.length < 4) break;
-      try {
-        const mv = sim.move({
-          from: uci.slice(0, 2),
-          to: uci.slice(2, 4),
-          promotion: uci.length > 4 ? uci[4] : undefined,
-        });
-        if (!mv) break;
-        lastFrom = mv.from;
-        lastTo = mv.to;
-      } catch {
-        break;
-      }
-    }
-    if (lastFrom && lastTo) {
+    const sim = simulateUciLine(fen, line.pv, stepIndex);
+    if (sim) {
       onPreviewPosition({
-        fen: sim.fen(),
-        arrow: { from: lastFrom, to: lastTo, color: '#38bdf8' },
+        fen: sim.fen,
+        arrow: { from: sim.from, to: sim.to, color: '#38bdf8' },
       });
       onSelectPreviewKey?.(key);
     }
@@ -77,18 +62,34 @@ export function EngineLines({
             </span>
           )}
         </div>
-        {activePreviewKey && (
-          <button
-            type="button"
-            onClick={() => {
-              onPreviewPosition?.(null);
-              onSelectPreviewKey?.(null);
-            }}
-            className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 hover:bg-sky-500/30"
-          >
-            Exit Preview
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {onChangeMultiPv && (
+            <select
+              value={multiPv}
+              onChange={(e) => onChangeMultiPv(Number(e.target.value))}
+              aria-label="MultiPV lines"
+              className="rounded border border-slate-700 bg-[#0e121a] px-1.5 py-0.5 font-mono text-[10px] text-slate-300 focus:border-emerald-500 focus:outline-none"
+            >
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>
+                  {n} {n === 1 ? 'line' : 'lines'}
+                </option>
+              ))}
+            </select>
+          )}
+          {activePreviewKey && (
+            <button
+              type="button"
+              onClick={() => {
+                onPreviewPosition?.(null);
+                onSelectPreviewKey?.(null);
+              }}
+              className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 hover:bg-sky-500/30"
+            >
+              Exit Preview
+            </button>
+          )}
+        </div>
       </div>
 
       {lines.length === 0 ? (
@@ -97,7 +98,7 @@ export function EngineLines({
         </div>
       ) : (
         <div className="space-y-1">
-          {lines.slice(0, 3).map((line) => {
+          {lines.slice(0, multiPv).map((line) => {
             const sans = uciPvToSan(fen, line.pv, 7);
             const scoreStr = formatEval(line.score);
             const isPositive = line.score.value >= 0;

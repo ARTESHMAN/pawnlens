@@ -33,7 +33,7 @@ export const SAMPLE_GAMES: SampleGame[] = [
 [Black "Sam"]
 [WhiteElo "1180"]
 [BlackElo "1210"]
-[Result "1-0"]
+[Result "0-1"]
 [ECO "C50"]
 
 1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. Nc3 Nf6 5. d3 d6 6. Bg5 h6 7. Bh4 g5 8. Bg3
@@ -42,7 +42,7 @@ Bg4 9. h3 Bh5 10. Qe2 Nd4 11. Qd1 Nxf3+ 12. gxf3 c6 13. Qd2 Bxf3 14. Rg1 Nh5
 21. c3 Bb6 22. a4 a5 23. bxa5 Bxa5 24. Rb1 d5 25. exd5 cxd5 26. Bb5 d4
 27. Rc1 Kb8 28. Qa2 Bxc3+ 29. Rxc3 dxc3 30. Qc4 Bd5 31. Qxc3 Qf4 32. Ne2
 Qf5 33. Ng3 Qe6 34. Kd2 Rc8 35. Qb4 Qb6 36. Ne4 Bxe4 37. Qxe4 Rxf2+ 38. Rxf2
-Qxf2+ 39. Qe2 Rc2+ 40. Kxc2 Qxe2+ 1-0`,
+Qxf2+ 39. Qe2 Rc2+ 40. Kxc2 Qxe2+ 0-1`,
   },
   {
     id: 'fried-liver',

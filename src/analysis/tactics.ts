@@ -76,7 +76,11 @@ export function opponentCaptureGain(chessAfterMove: Chess, square: Square): numb
 
   const captures = chessAfterMove
     .moves({ verbose: true })
-    .filter((m) => m.to === square && (m.captured !== undefined || m.flags.includes('c')));
+    .filter(
+      (m) =>
+        m.to === square &&
+        (m.captured !== undefined || m.flags.includes('c') || m.flags.includes('e')),
+    );
 
   if (captures.length === 0) return 0;
 
@@ -240,4 +244,144 @@ export function isNonPawnPieceSacrifice(move: GameMove): boolean {
   }
 
   return false;
+}
+
+export interface PinInfo {
+  pinnedSquare: Square;
+  pinnedType: PieceSymbol;
+  pinnerSquare: Square;
+  pinnerType: PieceSymbol;
+  behindSquare: Square;
+  behindType: PieceSymbol;
+}
+
+/**
+ * Detects absolute and queen pins against `side` along ranks, files, and diagonals.
+ */
+export function detectPins(chess: Chess, side: Side): PinInfo[] {
+  const opp = oppositeSide(side);
+  const pins: PinInfo[] = [];
+  const board = chess.board();
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+
+  const squareAt = (r: number, c: number) => {
+    if (r < 0 || r > 7 || c < 0 || c > 7) return null;
+    return board[r][c];
+  };
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const target = squareAt(r, c);
+      if (!target || target.color !== side || (target.type !== 'k' && target.type !== 'q')) {
+        continue;
+      }
+      for (const [dr, dc] of dirs) {
+        const isDiag = dr !== 0 && dc !== 0;
+        let firstFriendly: typeof target | null = null;
+        for (let step = 1; step < 8; step++) {
+          const cell = squareAt(r + dr * step, c + dc * step);
+          if (!cell) continue;
+          if (cell.color === side) {
+            if (firstFriendly) break;
+            firstFriendly = cell;
+          } else {
+            const validSlider =
+              cell.type === 'q' || (isDiag ? cell.type === 'b' : cell.type === 'r');
+            if (firstFriendly && validSlider && firstFriendly.type !== 'k') {
+              pins.push({
+                pinnedSquare: firstFriendly.square,
+                pinnedType: firstFriendly.type,
+                pinnerSquare: cell.square,
+                pinnerType: cell.type,
+                behindSquare: target.square,
+                behindType: target.type,
+              });
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Deduplicate by pinnedSquare + pinnerSquare
+  const seen = new Set<string>();
+  return pins.filter((p) => {
+    const k = `${p.pinnedSquare}:${p.pinnerSquare}:${opp}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/**
+ * Checks whether `side`'s king is vulnerable to a back-rank mate (on rank 1/8 with no luft).
+ */
+export function detectBackRankWeakness(chess: Chess, side: Side): boolean {
+  const rankRow = side === 'w' ? 7 : 0;
+  const pawnRow = side === 'w' ? 6 : 1;
+  const board = chess.board();
+  let kingCol = -1;
+  for (let c = 0; c < 8; c++) {
+    const sq = board[rankRow][c];
+    if (sq && sq.color === side && sq.type === 'k') {
+      kingCol = c;
+      break;
+    }
+  }
+  if (kingCol === -1) return false;
+  // Require at least 2 adjacent pawns directly blocking escape
+  let blockedCount = 0;
+  for (let dc = -1; dc <= 1; dc++) {
+    const c = kingCol + dc;
+    if (c < 0 || c > 7) continue;
+    const ahead = board[pawnRow][c];
+    if (ahead && ahead.color === side && ahead.type === 'p') {
+      blockedCount++;
+    }
+  }
+  return blockedCount >= 2;
+}
+
+export interface ThreatSummary {
+  hangingPieces: HangingPiece[];
+  pins: PinInfo[];
+  backRankWeakness: boolean;
+  mateInOneThreat: string | null;
+}
+
+/**
+ * Summarizes concrete tactical threats facing the side currently NOT to move
+ * (or facing `side` if checked explicitly).
+ */
+export function detectThreats(fen: string): ThreatSummary {
+  const chess = new Chess(fen);
+  const attacker = chess.turn();
+  const defender = oppositeSide(attacker);
+
+  let mateInOneThreat: string | null = null;
+  for (const mv of chess.moves({ verbose: true })) {
+    const sim = new Chess(fen);
+    sim.move({ from: mv.from, to: mv.to, promotion: mv.promotion });
+    if (sim.isCheckmate()) {
+      mateInOneThreat = mv.san;
+      break;
+    }
+  }
+
+  return {
+    hangingPieces: findHangingPieces(chess, defender),
+    pins: detectPins(chess, defender),
+    backRankWeakness: detectBackRankWeakness(chess, defender),
+    mateInOneThreat,
+  };
 }

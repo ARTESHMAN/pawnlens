@@ -2,6 +2,21 @@ import { Chess } from 'chess.js';
 import type { PositionEvaluation, PvLine } from '../types/chess';
 import { MultiPvCollector, fenSideToMove, parseUciInfoLine } from './uci';
 
+export interface EngineOptions {
+  skillLevel?: number; // 0..20
+  limitStrength?: boolean;
+  elo?: number; // 1320..3190 in Stockfish
+  hashMb?: number; // 16..128
+}
+
+export interface SearchConfig {
+  depth?: number;
+  movetimeMs?: number;
+  multiPv?: number;
+  onProgress?: (partial: PositionEvaluation) => void;
+  signal?: AbortSignal;
+}
+
 export interface PositionEvaluator {
   evaluatePosition(
     fen: string,
@@ -10,6 +25,9 @@ export interface PositionEvaluator {
     onProgress?: (partial: PositionEvaluation) => void,
     signal?: AbortSignal,
   ): Promise<PositionEvaluation>;
+  searchBestMove?(fen: string, config: SearchConfig): Promise<PositionEvaluation>;
+  newGame?(): Promise<void>;
+  setOptions?(options: EngineOptions): Promise<void>;
   stop(): void;
   dispose(): void;
 }
@@ -205,17 +223,47 @@ export class StockfishWorkerEngine implements PositionEvaluator {
     }
   }
 
-  async evaluatePosition(
-    fen: string,
-    depth: number,
-    multiPv = 3,
-    onProgress?: (partial: PositionEvaluation) => void,
-    signal?: AbortSignal,
-  ): Promise<PositionEvaluation> {
+  async newGame(): Promise<void> {
+    await this.ensureWorker();
+    if (!this.worker || this.disposed) return;
+    if (this.activeSearch) {
+      await this.cancelActiveAndWait();
+    }
+    this.worker.postMessage('ucinewgame');
+    this.worker.postMessage('isready');
+  }
+
+  async setOptions(options: EngineOptions): Promise<void> {
+    await this.ensureWorker();
+    if (!this.worker || this.disposed) return;
+    if (this.activeSearch) {
+      await this.cancelActiveAndWait();
+    }
+    if (options.hashMb !== undefined) {
+      const clampedHash = Math.max(16, Math.min(256, Math.round(options.hashMb)));
+      this.worker.postMessage(`setoption name Hash value ${clampedHash}`);
+    }
+    if (options.limitStrength !== undefined) {
+      this.worker.postMessage(
+        `setoption name UCI_LimitStrength value ${options.limitStrength ? 'true' : 'false'}`,
+      );
+    }
+    if (options.elo !== undefined) {
+      const clampedElo = Math.max(1320, Math.min(3190, Math.round(options.elo)));
+      this.worker.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
+    }
+    if (options.skillLevel !== undefined) {
+      const clampedSkill = Math.max(0, Math.min(20, Math.round(options.skillLevel)));
+      this.worker.postMessage(`setoption name Skill Level value ${clampedSkill}`);
+    }
+    this.worker.postMessage('isready');
+  }
+
+  async searchBestMove(fen: string, config: SearchConfig): Promise<PositionEvaluation> {
+    const { depth, movetimeMs, multiPv = 3, onProgress, signal } = config;
     if (signal?.aborted) {
       throw new DOMException('Analysis aborted', 'AbortError');
     }
-
     const terminal = getTerminalEvaluation(fen);
     if (terminal) {
       onProgress?.(terminal);
@@ -226,16 +274,13 @@ export class StockfishWorkerEngine implements PositionEvaluator {
     if (!this.worker || this.disposed) {
       throw new Error('Stockfish worker unavailable.');
     }
-
     if (this.activeSearch) {
       await this.cancelActiveAndWait();
     }
-
     if (signal?.aborted) {
       throw new DOMException('Analysis aborted', 'AbortError');
     }
 
-    // Clamp MultiPV to legal move count so Stockfish doesn't stall on near-forced positions
     let effectiveMultiPv = multiPv;
     try {
       const legalCount = new Chess(fen).moves().length;
@@ -243,13 +288,10 @@ export class StockfishWorkerEngine implements PositionEvaluator {
     } catch {
       effectiveMultiPv = multiPv;
     }
-
     if (effectiveMultiPv !== this.currentMultiPv) {
       this.currentMultiPv = effectiveMultiPv;
       this.worker.postMessage(`setoption name MultiPV value ${effectiveMultiPv}`);
     }
-
-    const targetDepth = Math.max(1, Math.min(24, Math.round(depth)));
 
     return new Promise<PositionEvaluation>((resolve, reject) => {
       const search: ActiveSearch = {
@@ -284,8 +326,23 @@ export class StockfishWorkerEngine implements PositionEvaluator {
       };
 
       this.worker!.postMessage(`position fen ${fen}`);
-      this.worker!.postMessage(`go depth ${targetDepth}`);
+      if (movetimeMs !== undefined && movetimeMs > 0) {
+        this.worker!.postMessage(`go movetime ${Math.round(movetimeMs)}`);
+      } else {
+        const targetDepth = Math.max(1, Math.min(24, Math.round(depth ?? 14)));
+        this.worker!.postMessage(`go depth ${targetDepth}`);
+      }
     });
+  }
+
+  async evaluatePosition(
+    fen: string,
+    depth: number,
+    multiPv = 3,
+    onProgress?: (partial: PositionEvaluation) => void,
+    signal?: AbortSignal,
+  ): Promise<PositionEvaluation> {
+    return this.searchBestMove(fen, { depth, multiPv, onProgress, signal });
   }
 
   stop(): void {

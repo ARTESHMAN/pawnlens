@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Chess } from 'chess.js';
 import { AlertCircle, Brain, Loader2 } from 'lucide-react';
 import type { AciAnalysisResult } from '../types/chess';
 import { analyzeWithACI, formatAciEval } from '../engine/aciEngine';
+import { simulateUciLine } from '../analysis/pgn';
 
 interface AciPanelProps {
   fen: string;
@@ -26,19 +26,19 @@ export function AciPanel({
 
   useEffect(() => {
     if (!enabled) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
 
-    void analyzeWithACI(fen, 5)
+    void analyzeWithACI(fen, 5, { signal: controller.signal })
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setResult(res);
           setLoading(false);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && (err as Error)?.name !== 'AbortError') {
           setError(err instanceof Error ? err.message : 'Failed to run ACI v3 model.');
           setResult(null);
           setLoading(false);
@@ -46,7 +46,7 @@ export function AciPanel({
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [enabled, fen]);
 
@@ -58,22 +58,13 @@ export function AciPanel({
       onSelectPreviewKey?.(null);
       return;
     }
-    try {
-      const sim = new Chess(fen);
-      const mv = sim.move({
-        from: uci.slice(0, 2),
-        to: uci.slice(2, 4),
-        promotion: uci.length > 4 ? uci[4] : undefined,
-      });
-      if (!mv) return;
-      onPreviewPosition({
-        fen: sim.fen(),
-        arrow: { from: mv.from, to: mv.to, color: '#a78bfa' },
-      });
-      onSelectPreviewKey?.(key);
-    } catch {
-      // ignore invalid move
-    }
+    const sim = simulateUciLine(fen, [uci]);
+    if (!sim) return;
+    onPreviewPosition({
+      fen: sim.fen,
+      arrow: { from: sim.from, to: sim.to, color: '#a78bfa' },
+    });
+    onSelectPreviewKey?.(key);
   };
 
   const valuePct = result ? Math.max(2, Math.min(98, ((result.rawValue + 1) / 2) * 100)) : 50;

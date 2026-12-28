@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
 import { Chessboard, defaultArrowOptions } from 'react-chessboard';
 import type { Arrow, PieceDropHandlerArgs, SquareHandlerArgs } from 'react-chessboard';
@@ -36,12 +36,24 @@ export function ChessBoardPane({
   bestMoveSquares = null,
   onMoveAttempt,
 }: ChessBoardPaneProps) {
+  const boardId = useId();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: string;
     to: string;
     color: 'w' | 'b';
   } | null>(null);
+
+  useEffect(() => {
+    if (!pendingPromotion) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingPromotion(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingPromotion]);
 
   const chess = useMemo(() => {
     try {
@@ -198,7 +210,7 @@ export function ChessBoardPane({
     <div className="relative aspect-square w-full max-w-[600px] overflow-hidden rounded-lg border border-slate-700/80 shadow-2xl shadow-black/40">
       <Chessboard
         options={{
-          id: 'pawnlens-board',
+          id: boardId,
           position: fen,
           boardOrientation: flipped ? 'black' : 'white',
           allowDragging: interactive,
@@ -236,7 +248,12 @@ export function ChessBoardPane({
 
       {/* Promotion Picker Overlay */}
       {pendingPromotion && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 backdrop-blur-[2px]">
+        <div
+          className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose promotion piece"
+        >
           <div className="rounded-xl border border-slate-600 bg-[#161b24] p-4 shadow-2xl">
             <div className="mb-2 text-center text-xs font-semibold uppercase tracking-wider text-slate-300">
               Promote pawn to
@@ -260,12 +277,20 @@ export function ChessBoardPane({
                   }}
                   className="flex h-14 w-14 flex-col items-center justify-center rounded-lg border border-slate-600 bg-slate-800 text-2xl transition hover:border-emerald-400 hover:bg-slate-700"
                   title={p.label}
+                  aria-label={`Promote to ${p.label}`}
                 >
                   <span>{p.glyph}</span>
                   <span className="text-[10px] font-medium text-slate-300">{p.label}</span>
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => setPendingPromotion(null)}
+              className="mt-2.5 w-full rounded-lg border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
+            >
+              Cancel (Esc)
+            </button>
           </div>
         </div>
       )}

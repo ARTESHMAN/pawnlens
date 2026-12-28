@@ -105,6 +105,8 @@ export interface PlayerMoveMetric {
   whiteWinBefore: number;
   whiteWinAfter: number;
   isForced?: boolean;
+  /** Optional 1-based ply index matching allWhiteWins[ply] directly */
+  ply?: number;
 }
 
 function stdDev(values: number[]): number {
@@ -146,10 +148,13 @@ export function computePlayerAccuracy(
     // Compute local volatility window from game series or move delta fallback
     let volatility = Math.abs(m.whiteWinAfter - m.whiteWinBefore);
     if (allWhiteWins && allWhiteWins.length >= 3) {
-      const approxIdx = Math.min(
-        winSeries.length - 1,
-        Math.round((i / Math.max(1, sample.length - 1)) * (winSeries.length - 1)),
-      );
+      const approxIdx =
+        m.ply !== undefined
+          ? clamp(m.ply, 0, winSeries.length - 1)
+          : Math.min(
+              winSeries.length - 1,
+              Math.round((i / Math.max(1, sample.length - 1)) * (winSeries.length - 1)),
+            );
       const start = Math.max(0, approxIdx - Math.floor(windowSize / 2));
       const end = Math.min(winSeries.length, start + windowSize + 1);
       volatility = Math.max(volatility, stdDev(winSeries.slice(start, end)));

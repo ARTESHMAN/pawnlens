@@ -1,3 +1,5 @@
+import { Chess } from 'chess.js';
+
 export interface OpeningEntry {
   eco: string;
   name: string;
@@ -9,7 +11,7 @@ export interface OpeningEntry {
  * Compact curated ECO opening dictionary covering the most common lines
  * across A, B, C, D, and E codes (~110 high-frequency openings/variations).
  */
-const OPENING_ENTRIES: OpeningEntry[] = [
+export const OPENING_ENTRIES: OpeningEntry[] = [
   // A — Flank Openings
   { eco: 'A00', name: 'Polish (Orangutan) Opening', moves: 'b4' },
   { eco: 'A00', name: 'Bird Opening', moves: 'f4' },
@@ -167,21 +169,64 @@ for (const entry of OPENING_ENTRIES) {
 
 export const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
+// Transposition-safe FEN index (board + turn + castling rights) built lazily on first lookup
+let fenBookMap: Map<string, { eco: string; name: string }> | null = null;
+
+function positionKey(fen: string): string {
+  return fen.trim().split(/\s+/).slice(0, 3).join(' ');
+}
+
+function getFenBookMap(): Map<string, { eco: string; name: string }> {
+  if (fenBookMap) return fenBookMap;
+  fenBookMap = new Map();
+  for (const entry of OPENING_ENTRIES) {
+    try {
+      const board = new Chess();
+      const tokens = entry.moves.trim().split(/\s+/);
+      for (const tok of tokens) {
+        const mv = board.move(tok);
+        if (!mv) break;
+        const key = positionKey(board.fen());
+        if (!fenBookMap.has(key)) {
+          fenBookMap.set(key, { eco: entry.eco, name: entry.name });
+        }
+      }
+    } catch {
+      // ignore invalid entry
+    }
+  }
+  return fenBookMap;
+}
+
+/**
+ * Transposition-safe lookup: finds an ECO opening matching a board FEN position
+ * regardless of the move order used to reach it.
+ */
+export function lookupBookPosition(fen: string): { eco: string; name: string } | null {
+  return getFenBookMap().get(positionKey(fen)) ?? null;
+}
+
 /**
  * Checks whether the SAN move history up to and including `sanMoves` matches an exact
  * known opening line OR a prefix of one of our bundled ECO book lines.
- * Only applies when starting from the standard initial chess position.
+ * Falls back to transposition-safe FEN lookup if `fenAfter` is provided.
  */
 export function lookupBookMove(
   sanMoves: string[],
   initialFen: string = DEFAULT_START_FEN,
+  fenAfter?: string,
 ): { eco: string; name: string } | null {
   if (!initialFen.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR')) {
     return null;
   }
   const key = sanMoves.join(' ').trim();
   if (!key) return null;
-  return EXACT_BOOK_MAP.get(key) ?? PREFIX_BOOK_MAP.get(key) ?? null;
+  const direct = EXACT_BOOK_MAP.get(key) ?? PREFIX_BOOK_MAP.get(key);
+  if (direct) return direct;
+  if (fenAfter) {
+    return lookupBookPosition(fenAfter);
+  }
+  return null;
 }
 
 /**
