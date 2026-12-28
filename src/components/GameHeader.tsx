@@ -2,6 +2,7 @@ import {
   Cpu,
   Pause,
   Play,
+  Puzzle,
   RotateCcw,
   ShieldCheck,
   Sliders,
@@ -80,6 +81,7 @@ export function GameHeader({
               { id: 'review', label: 'Review', icon: Cpu },
               { id: 'free', label: 'Free Analysis', icon: Sliders },
               { id: 'retry', label: 'Retry Mistakes', icon: RotateCcw },
+              { id: 'puzzles', label: 'Puzzles', icon: Puzzle },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
             <button

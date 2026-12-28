@@ -287,5 +287,26 @@ export interface ChessComGameItem {
   black: { username: string; rating: number; result: string };
 }
 
-export type AppMode = 'review' | 'free' | 'retry';
+export type AppMode = 'review' | 'free' | 'retry' | 'puzzles';
 export type RightTab = 'review' | 'coach' | 'import';
+
+export interface PuzzleItem {
+  id: string;
+  fen: string;
+  bestMove: string;
+  turn: Side;
+  rating: number;
+  themes: string[];
+}
+
+export interface AciMoveSuggestion {
+  uci: string;
+  san: string;
+  prob: number;
+}
+
+export interface AciAnalysisResult {
+  evalCp: number;
+  rawValue: number;
+  topMoves: AciMoveSuggestion[];
+}

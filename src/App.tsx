@@ -47,6 +47,8 @@ import { EngineLines } from './components/EngineLines';
 import { CoachPanel } from './components/CoachPanel';
 import { RetryMode, type RetrySideFilter } from './components/RetryMode';
 import { ImportPanel } from './components/ImportPanel';
+import { AciPanel } from './components/AciPanel';
+import { PuzzleMode } from './components/PuzzleMode';
 
 const DEFAULT_DEPTH = 14;
 const USERNAME_STORAGE_KEY = 'pawnlens:chesscom-username';
@@ -295,7 +297,7 @@ export function App() {
 
   // Live streaming Stockfish eval for Free Analysis OR inline variations inside Review mode
   const liveTargetFen =
-    mode === 'free' ? freeFen : inVariation && variationFen ? variationFen : null;
+    mode === 'free' ? freeFen : mode === 'review' && inVariation && variationFen ? variationFen : null;
 
   useEffect(() => {
     if (!liveTargetFen) {
@@ -537,6 +539,7 @@ export function App() {
   // Keyboard shortcuts: ← → Home End f b Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (mode === 'puzzles') return;
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (e.key.toLowerCase() === 'f') {
@@ -637,7 +640,7 @@ export function App() {
       setLiveEval(null);
       setVariationMoves([]);
       setVariationEval(null);
-    } else if (nextMode === 'retry') {
+    } else if (nextMode === 'retry' || nextMode === 'puzzles') {
       setVariationMoves([]);
       setVariationEval(null);
       setRetryShowHint(false);
@@ -961,6 +964,9 @@ export function App() {
         </div>
       )}
 
+      {mode === 'puzzles' ? (
+        <PuzzleMode soundEnabled={soundEnabled} />
+      ) : (
       <main className="mx-auto grid w-full max-w-[1360px] flex-1 grid-cols-1 gap-5 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_420px]">
         {/* Left: Board + Eval Bar + Player Bars + Controls */}
         <section className="flex flex-col items-center justify-start gap-2.5">
@@ -1375,6 +1381,21 @@ export function App() {
                     onSelectPreviewKey={setActivePreviewKey}
                   />
 
+                  <AciPanel
+                    fen={
+                      mode === 'free'
+                        ? freeFen
+                        : inVariation && variationFen
+                          ? variationFen
+                          : currentMove
+                            ? currentMove.fenAfter
+                            : game.initialFen
+                    }
+                    onPreviewPosition={setPvPreview}
+                    activePreviewKey={activePreviewKey}
+                    onSelectPreviewKey={setActivePreviewKey}
+                  />
+
                   {mode === 'review' && (
                     <MoveList
                       moves={game.moves}
@@ -1441,6 +1462,7 @@ export function App() {
           )}
         </aside>
       </main>
+      )}
     </div>
   );
 }
