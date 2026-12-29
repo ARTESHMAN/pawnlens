@@ -548,6 +548,250 @@ export function formatElapsedTime(ms: number): string {
   return `${mins}m ${secs.toString().padStart(2, '0')}s`;
 }
 
+export interface WrongMoveExplanation {
+  summary: string;
+  reasons: string[];
+}
+
+export interface AdaptiveRecommendationOptions {
+  targetRating?: number;
+  weakMotifs?: string[];
+  puzzleStats?: {
+    solvedCount: number;
+    avgAccuracy: number | null;
+    avgTimeMs: number | null;
+  };
+  limit?: number;
+}
+
+export interface RecommendedPuzzle {
+  puzzle: PuzzleItem;
+  score: number;
+  reasons: string[];
+}
+
+const PIECE_VALUES: Record<string, number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 0,
+};
+
+const PIECE_LABELS: Record<string, string> = {
+  p: 'pawn',
+  n: 'knight',
+  b: 'bishop',
+  r: 'rook',
+  q: 'queen',
+  k: 'king',
+};
+
+/**
+ * Generates an accurate, chess.js-verified explanation of WHY a player's move failed
+ * (never invents illegal moves or fake engine numbers).
+ */
+export function explainWrongPuzzleMove(
+  fenBefore: string,
+  wrongMove: ParsedMove,
+  expectedUci?: string,
+): WrongMoveExplanation {
+  const reasons: string[] = [];
+
+  try {
+    const afterBoard = new Chess(wrongMove.fenAfter);
+    const opponentMoves = afterBoard.moves({ verbose: true });
+
+    // 1. Check if the wrong move immediately hangs checkmate in 1
+    const mateReply = opponentMoves.find((om) => {
+      const test = new Chess(wrongMove.fenAfter);
+      test.move(om);
+      return test.isCheckmate();
+    });
+    if (mateReply) {
+      reasons.push(`It allows immediate checkmate with ${mateReply.san}.`);
+    }
+
+    // 2. Check if the wrong move drops a piece en prise (higher value captured cheaply)
+    if (!mateReply) {
+      const capturesOnTarget = opponentMoves.filter(
+        (om) => om.to === wrongMove.to && Boolean(om.captured),
+      );
+      if (capturesOnTarget.length > 0) {
+        const movedPiece = afterBoard.get(wrongMove.to as import('chess.js').Square);
+        const movedVal = movedPiece ? PIECE_VALUES[movedPiece.type] ?? 0 : 0;
+        const cheapest = capturesOnTarget.sort(
+          (a, b) => (PIECE_VALUES[a.piece] ?? 9) - (PIECE_VALUES[b.piece] ?? 9),
+        )[0];
+        const attackerVal = PIECE_VALUES[cheapest.piece] ?? 0;
+        const capturedVal = wrongMove.captured ? PIECE_VALUES[wrongMove.captured] ?? 0 : 0;
+
+        if (movedVal > capturedVal + 1 || (attackerVal < movedVal && capturedVal < movedVal)) {
+          const pieceName = movedPiece ? PIECE_LABELS[movedPiece.type] : 'piece';
+          reasons.push(
+            `Your ${pieceName} on ${wrongMove.to} can be captured by ${cheapest.san}${
+              capturedVal > 0 ? ' for a losing trade' : ''
+            }.`,
+          );
+        }
+      }
+    }
+
+    // 3. Check if the wrong move missed an immediate checkmate available on the board
+    if (expectedUci) {
+      const expParsed = parseUci(expectedUci);
+      if (expParsed) {
+        const beforeBoard = new Chess(fenBefore);
+        const expMv = beforeBoard.move(expParsed);
+        if (expMv) {
+          if (beforeBoard.isCheckmate()) {
+            reasons.push('There is an immediate checkmate available in this position.');
+          } else if (beforeBoard.inCheck() && !wrongMove.isCheck) {
+            reasons.push('The winning continuation keeps up forcing pressure with check.');
+          } else if (expMv.captured && !wrongMove.captured) {
+            reasons.push('Look for a forcing capture rather than a quiet move.');
+          }
+        }
+      }
+    }
+
+    // 4. Check if opponent gains a check
+    if (!mateReply && opponentMoves.some((om) => om.san.includes('+'))) {
+      reasons.push('It gives the opponent a counter-check to seize the initiative.');
+    }
+  } catch {
+    // Graceful fallback if FEN parsing fails
+  }
+
+  if (reasons.length === 0) {
+    reasons.push('It lets the opponent escape or fails to create a decisive threat.');
+  }
+
+  return {
+    summary: `${wrongMove.san} isn't the tactic here. ${reasons[0]}`,
+    reasons,
+  };
+}
+
+/**
+ * Recommends puzzles tailored to the player's estimated rating, success rate,
+ * solving history, weak puzzle themes, and recurring game-analysis mistake motifs.
+ */
+export function recommendAdaptivePuzzles(
+  puzzles: PuzzleItem[],
+  progressByPuzzleId: Map<
+    string,
+    { completed: boolean; mistakes: number; hintsUsed: number; bestTimeMs?: number }
+  >,
+  options: AdaptiveRecommendationOptions = {},
+): RecommendedPuzzle[] {
+  const limit = options.limit ?? 10;
+  const targetRating = options.targetRating ?? 1300;
+  const weakThemes = new Set<string>();
+
+  // Map game-analysis motifs to corresponding Lichess puzzle themes
+  const motifMap: Record<string, string[]> = {
+    'Hanging Piece': ['hangingPiece', 'fork', 'discoveredAttack'],
+    'Missed Mate': ['mate', 'mateIn1', 'mateIn2', 'mateIn3', 'backRankMate'],
+    'Allows Mate': ['mate', 'mateIn2', 'defensiveMove', 'backRankMate'],
+    Fork: ['fork'],
+    Pin: ['pin', 'skewer'],
+    'Back Rank': ['backRankMate'],
+    'Missed Tactic': ['short', 'long', 'crushing', 'sacrifice'],
+  };
+
+  for (const motif of options.weakMotifs ?? []) {
+    for (const mapped of motifMap[motif] ?? [motif.toLowerCase()]) {
+      weakThemes.add(mapped);
+    }
+  }
+
+  // Learn weak themes directly from puzzle mistakes/hints history
+  const themeErrors = new Map<string, number>();
+  for (const p of puzzles) {
+    const prog = progressByPuzzleId.get(p.id);
+    if (!prog) continue;
+    const struggles = prog.mistakes + prog.hintsUsed;
+    if (struggles > 0) {
+      for (const th of p.themes ?? []) {
+        themeErrors.set(th, (themeErrors.get(th) ?? 0) + struggles);
+      }
+    }
+  }
+  for (const [th, errCount] of themeErrors.entries()) {
+    if (errCount >= 1) weakThemes.add(th);
+  }
+
+  // Gently dial difficulty down when accuracy is low, up when crushing it
+  const acc = options.puzzleStats?.avgAccuracy;
+  const adjustedTarget =
+    acc !== null && acc !== undefined
+      ? acc >= 88
+        ? targetRating + 150
+        : acc < 55
+          ? Math.max(800, targetRating - 180)
+          : targetRating
+      : targetRating;
+
+  const scored: RecommendedPuzzle[] = [];
+
+  for (const p of puzzles) {
+    if (isPartialSamplePuzzle(p)) continue;
+    const prog = progressByPuzzleId.get(p.id);
+    const reasons: string[] = [];
+    let score = 100;
+
+    // 1. Strongly prefer unsolved puzzles or ones with prior mistakes
+    if (!prog) {
+      score += 35;
+    } else if (!prog.completed) {
+      score += 55;
+      reasons.push('Previously missed — retry');
+    } else if (prog.mistakes > 0) {
+      score += 18;
+      reasons.push('Review weak spot');
+    } else {
+      score -= 45;
+    }
+
+    // 2. Rating proximity to adjusted target
+    const ratingGap = Math.abs(p.rating - adjustedTarget);
+    if (ratingGap <= 150) {
+      score += 30;
+      reasons.push('Matches your level');
+    } else if (ratingGap <= 350) {
+      score += 15;
+    } else {
+      score -= Math.min(35, Math.floor(ratingGap / 40));
+    }
+
+    // 3. Boost puzzles matching weak tactical themes / game motifs
+    const matchedThemes = (p.themes ?? []).filter((t) => weakThemes.has(t));
+    if (matchedThemes.length > 0) {
+      score += Math.min(40, matchedThemes.length * 16);
+      reasons.push(`Targets ${matchedThemes[0]}`);
+    }
+
+    // 4. Encourage multi-move calculation growth
+    const movesLen = getSolutionMoves(p).length;
+    if (movesLen >= 3) {
+      score += 12;
+      reasons.push('Multi-move calculation');
+    }
+
+    // 5. Small popularity boost if present
+    if (typeof p.popularity === 'number' && p.popularity >= 90) {
+      score += 6;
+    }
+
+    if (reasons.length === 0) reasons.push('Balanced training pick');
+    scored.push({ puzzle: p, score, reasons });
+  }
+
+  return scored.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
 /**
  * Validates and applies a player's move attempt inside a multi-move puzzle session.
  * Never mutates the passed `state` object.
@@ -808,14 +1052,16 @@ export function submitPlayerMove(
     };
   }
 
-  // 5. Wrong move — keep currentFen & stepIndex intact so puzzle state is never corrupted
+  // 5. Wrong move — explain WHY it fails and keep currentFen & stepIndex intact so puzzle state is never corrupted
+  const expectedUci = state.activeLineCandidates[0]?.[state.stepIndex];
+  const explanation = explainWrongPuzzleMove(fenBefore, parsedMove, expectedUci);
   const wrongState: PuzzleSessionState = {
     ...state,
     mistakes: state.mistakes + 1,
     wrongMove: { from: mv.from, to: mv.to, san: mv.san },
     feedback: {
       kind: 'wrong',
-      message: `${mv.san} isn't the winning move here. Try again, use Hint, or undo/review the solution.`,
+      message: explanation.summary,
     },
   };
   return {

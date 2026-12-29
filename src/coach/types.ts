@@ -26,6 +26,10 @@ export interface CoachContext {
   playerRating: number;
   threats?: ThreatSummary;
   aciTopMoves?: AciMoveSuggestion[];
+  /** Optional recent move history (SAN) leading up to this position */
+  previousMoves?: string[];
+  /** Optional recurring weakness motifs from the player's past analyzed games */
+  historicalMistakes?: string[];
 }
 
 export const DEFAULT_LLM_SETTINGS: LlmSettings = {

@@ -12,6 +12,28 @@ import {
 } from './metrics';
 import { isNonPawnPieceSacrifice } from './tactics';
 
+export interface ClassificationThresholds {
+  bookMaxEpl: number;
+  openingSacMaxEpl: number;
+  brilliantMaxEpl: number;
+  greatGapWinPct: number;
+  excellentMaxEpl: number;
+  goodMaxEpl: number;
+  inaccuracyMaxEpl: number;
+  mistakeMaxEpl: number;
+}
+
+export const DEFAULT_CLASSIFICATION_THRESHOLDS: ClassificationThresholds = {
+  bookMaxEpl: 0.08,
+  openingSacMaxEpl: 0.02,
+  brilliantMaxEpl: 0.02,
+  greatGapWinPct: 15,
+  excellentMaxEpl: 0.02,
+  goodMaxEpl: 0.05,
+  inaccuracyMaxEpl: 0.1,
+  mistakeMaxEpl: 0.2,
+};
+
 export interface ClassificationContext {
   move: GameMove;
   evalBefore: PositionEvaluation;
@@ -30,6 +52,8 @@ export interface ClassificationContext {
   prevExpectedPointsLost?: number;
   /** Optional override hook for testing pure logic without board parsing */
   isSacrificeOverride?: boolean;
+  /** Optional configurable thresholds (defaults to DEFAULT_CLASSIFICATION_THRESHOLDS) */
+  thresholds?: Partial<ClassificationThresholds>;
 }
 
 function getBestScore(evalPos: PositionEvaluation) {
@@ -74,11 +98,16 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
       ? isEqualOrBetterForSide(afterScore, bestScore, move.color)
       : false;
 
+  const t: ClassificationThresholds = {
+    ...DEFAULT_CLASSIFICATION_THRESHOLDS,
+    ...(ctx.thresholds ?? {}),
+  };
+
   // 2. Book opening move (skip if somehow dropping massive expected points)
-  if (isBookMove && expectedPointsLost <= 0.08) {
+  if (isBookMove && expectedPointsLost <= t.bookMaxEpl) {
     // Allow iconic near-best opening piece sacrifices (like Fried Liver Nxf7) to qualify as Brilliant
     const isOpeningSac =
-      expectedPointsLost <= 0.02 &&
+      expectedPointsLost <= t.openingSacMaxEpl &&
       moverWinBefore < 95 &&
       moverWinAfter >= 45 &&
       (ctx.isSacrificeOverride ?? isNonPawnPieceSacrifice(move));
@@ -88,7 +117,7 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
   }
 
   // 3. Brilliant (!!): sound non-pawn piece sacrifice, near-best, not already crushing
-  const nearBest = isTopMove || isTiedOrBetter || expectedPointsLost <= 0.02;
+  const nearBest = isTopMove || isTiedOrBetter || expectedPointsLost <= t.brilliantMaxEpl;
   if (nearBest && moverWinBefore < 95 && moverWinAfter >= 42) {
     const isSac = ctx.isSacrificeOverride ?? isNonPawnPieceSacrifice(move);
     if (isSac) {
@@ -106,7 +135,7 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
   ) {
     const gap = pv1Win - pv2Win;
     // Only award Great when PV2 is clearly worse (not already winning with tons of moves)
-    if (gap >= 15 && pv2Win < 82 && pv1Win >= 35) {
+    if (gap >= t.greatGapWinPct && pv2Win < 82 && pv1Win >= 35) {
       return 'great';
     }
   }
@@ -121,7 +150,7 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
   const opponentErred =
     prevClassification === 'mistake' ||
     prevClassification === 'blunder' ||
-    (prevExpectedPointsLost !== undefined && prevExpectedPointsLost >= 0.1);
+    (prevExpectedPointsLost !== undefined && prevExpectedPointsLost >= t.inaccuracyMaxEpl);
 
   const moverHadForcedMate =
     bestScore !== null &&
@@ -133,7 +162,7 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
     afterScore.type === 'mate' &&
     (move.color === 'w' ? afterScore.value > 0 : afterScore.value < 0);
 
-  if (opponentErred && expectedPointsLost >= 0.1) {
+  if (opponentErred && expectedPointsLost >= t.inaccuracyMaxEpl) {
     const droppedClearWinToEqualOrSlightlyWorse =
       moverWinBefore >= 65 && moverWinAfter <= 62 && moverWinAfter >= 28;
     const missedMateToNonMate =
@@ -145,10 +174,10 @@ export function classifyMove(ctx: ClassificationContext): MoveClassification {
   }
 
   // 7. Standard Expected Points Lost thresholds (Classification V2)
-  if (expectedPointsLost <= 0.02) return 'excellent';
-  if (expectedPointsLost <= 0.05) return 'good';
-  if (expectedPointsLost <= 0.1) return 'inaccuracy';
-  if (expectedPointsLost <= 0.2) return 'mistake';
+  if (expectedPointsLost <= t.excellentMaxEpl) return 'excellent';
+  if (expectedPointsLost <= t.goodMaxEpl) return 'good';
+  if (expectedPointsLost <= t.inaccuracyMaxEpl) return 'inaccuracy';
+  if (expectedPointsLost <= t.mistakeMaxEpl) return 'mistake';
   return 'blunder';
 }
 

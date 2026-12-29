@@ -34,6 +34,7 @@ import {
   ENDGAME_DRILLS,
   OPENING_DRILLS,
   buildOpeningDrillFen,
+  exportOpeningDrillPgn,
 } from '../../training/drills';
 import { BUILTIN_PUZZLES } from '../../training/builtinPuzzles';
 import {
@@ -74,8 +75,10 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
 
   // Opening trainer state
   const [selectedOpeningId, setSelectedOpeningId] = useState(OPENING_DRILLS[0].id);
+  const [openingSideFilter, setOpeningSideFilter] = useState<'all' | 'w' | 'b'>('all');
   const [openingPly, setOpeningPly] = useState(0);
   const [openingMsg, setOpeningMsg] = useState('');
+  const [openingCopied, setOpeningCopied] = useState(false);
 
   // Endgame trainer state
   const [selectedEndgameId, setSelectedEndgameId] = useState(ENDGAME_DRILLS[0].id);
@@ -452,9 +455,39 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
           </section>
           <aside className="space-y-3">
             <div className="rounded-xl border border-slate-800 bg-[#12161f] p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-100">Opening Repertoire Drills</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-100">Opening Repertoire Drills</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pgn = exportOpeningDrillPgn(activeOpening);
+                    void navigator.clipboard?.writeText(pgn).catch(() => {});
+                    setOpeningCopied(true);
+                    window.setTimeout(() => setOpeningCopied(false), 1800);
+                  }}
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  {openingCopied ? 'PGN Copied!' : 'Export PGN'}
+                </button>
+              </div>
+              <div className="flex gap-1.5">
+                {(['all', 'w', 'b'] as const).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setOpeningSideFilter(s)}
+                    className={`flex-1 rounded-lg py-1 text-[10px] font-bold uppercase ${
+                      openingSideFilter === s
+                        ? 'bg-emerald-600/80 text-white'
+                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {s === 'all' ? 'All' : s === 'w' ? 'White' : 'Black'}
+                  </button>
+                ))}
+              </div>
               <div className="space-y-1.5">
-                {OPENING_DRILLS.map((d) => (
+                {OPENING_DRILLS.filter((d) => openingSideFilter === 'all' || d.side === openingSideFilter).map((d) => (
                   <button
                     key={d.id}
                     type="button"
@@ -557,6 +590,11 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
                 {endgameMsg && (
                   <p className={endgameSolved ? 'text-emerald-300 font-semibold' : 'text-rose-300'}>
                     {endgameMsg}
+                  </p>
+                )}
+                {endgameSolved && activeEndgame.explanation && (
+                  <p className="rounded border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-100">
+                    {activeEndgame.explanation}
                   </p>
                 )}
                 <div className="flex gap-2">

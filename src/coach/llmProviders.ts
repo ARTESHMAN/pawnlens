@@ -74,13 +74,20 @@ export function saveLlmSettings(settings: LlmSettings): void {
  * Builds a structured, rating-calibrated prompt in English or Persian (Farsi).
  */
 export function buildCoachPrompt(ctx: CoachContext): { system: string; user: string } {
-  const { analysis, lang, playerRating, threats, aciTopMoves } = ctx;
+  const { analysis, lang, playerRating, threats, aciTopMoves, previousMoves, historicalMistakes } = ctx;
   const tier = getRatingTier(playerRating);
   const { move } = analysis;
 
   const evalBefore = formatEval(analysis.evalBefore.lines[0]?.score);
   const evalAfter = formatEval(analysis.evalAfter.lines[0]?.score);
   const bestPv = uciPvToSan(move.fenBefore, analysis.evalBefore.lines[0]?.pv ?? [], 6).join(' ');
+  const altPvs = analysis.evalBefore.lines
+    .slice(1, 3)
+    .map((l, i) => {
+      const sanLine = uciPvToSan(move.fenBefore, l.pv ?? [], 5).join(' ');
+      return sanLine ? `PV${i + 2} (${formatEval(l.score)}): ${sanLine}` : '';
+    })
+    .filter(Boolean);
   const replyPv = uciPvToSan(move.fenAfter, analysis.evalAfter.lines[0]?.pv ?? [], 6).join(' ');
 
   const langRule =
@@ -99,7 +106,7 @@ export function buildCoachPrompt(ctx: CoachContext): { system: string; user: str
     'You are an expert, encouraging chess coach reviewing a completed game.',
     langRule,
     tierRule,
-    'Limit your response to 3–5 concise sentences with clear takeaways. Never invent illegal moves.',
+    'Limit your response to 3–5 concise sentences with clear takeaways. Stockfish evaluations provided are ground truth: never invent evaluations or illegal moves.',
   ].join(' ');
 
   const threatNotes: string[] = [];
@@ -113,12 +120,17 @@ export function buildCoachPrompt(ctx: CoachContext): { system: string; user: str
 
   const lines = [
     `Position FEN (before move): ${move.fenBefore}`,
+    previousMoves?.length ? `Recent moves: ${previousMoves.slice(-10).join(' ')}` : '',
     `Played move: ${move.moveNumber}${move.color === 'b' ? '...' : '.'} ${move.san} (classification: ${analysis.classification})`,
     `Evaluation shift: ${evalBefore} -> ${evalAfter} (win% lost: ${analysis.winLoss.toFixed(1)}%)`,
     `Engine best move: ${analysis.bestMoveSan ?? 'N/A'} (PV: ${bestPv || 'N/A'})`,
+    altPvs.length ? `Candidate variations: ${altPvs.join(' | ')}` : '',
     `Opponent top reply after played move: ${replyPv || 'N/A'}`,
     `Detected rule tags: ${analysis.coach.tags.join(', ') || 'None'}`,
     threatNotes.length ? `Board threats: ${threatNotes.join(' | ')}` : '',
+    historicalMistakes?.length
+      ? `Player's recurring historical mistakes: ${historicalMistakes.slice(0, 4).join(', ')}`
+      : '',
     aciTopMoves?.length
       ? `ACI v3 neural policy top moves: ${aciTopMoves.map((m) => `${m.san} (${(m.prob * 100).toFixed(0)}%)`).join(', ')}`
       : '',

@@ -2,8 +2,16 @@ import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
 import { Chessboard, defaultArrowOptions } from 'react-chessboard';
 import type { Arrow, PieceDropHandlerArgs, SquareHandlerArgs } from 'react-chessboard';
+import { Palette } from 'lucide-react';
 import type { MoveClassification } from '../types/chess';
 import { CLASSIFICATION_META } from '../types/chess';
+import {
+  BOARD_THEMES,
+  readBoardSettings,
+  saveBoardSettings,
+  type BoardSettings,
+  type BoardThemeId,
+} from '../training/boardSettings';
 
 interface BoardArrow {
   from: string;
@@ -49,11 +57,31 @@ export function ChessBoardPane({
 }: ChessBoardPaneProps) {
   const boardId = useId();
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [boardSettings, setBoardSettings] = useState<BoardSettings>(readBoardSettings);
+  const [showThemePicker, setShowThemePicker] = useState(false);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: string;
     to: string;
     color: 'w' | 'b';
   } | null>(null);
+
+  useEffect(() => {
+    const sync = (e: Event) => {
+      const detail = (e as CustomEvent<BoardSettings>).detail;
+      if (detail) setBoardSettings(detail);
+      else setBoardSettings(readBoardSettings());
+    };
+    window.addEventListener('pawnlens:board-settings-changed', sync);
+    return () => window.removeEventListener('pawnlens:board-settings-changed', sync);
+  }, []);
+
+  const updateBoardSetting = (patch: Partial<BoardSettings>) => {
+    const next = { ...boardSettings, ...patch };
+    setBoardSettings(next);
+    saveBoardSettings(next);
+  };
+
+  const activeTheme = BOARD_THEMES[boardSettings.theme] ?? BOARD_THEMES['classic-green'];
 
   useEffect(() => {
     setSelectedSquare(null);
@@ -315,10 +343,10 @@ export function ChessBoardPane({
             allowDrawingArrows: true,
             arrows: rcArrows,
             clearArrowsOnPositionChange: true,
-            animationDurationInMs: 180,
+            animationDurationInMs: boardSettings.animations ? 180 : 0,
             squareStyles,
-            darkSquareStyle: { backgroundColor: '#739552' },
-            lightSquareStyle: { backgroundColor: '#ebecd0' },
+            darkSquareStyle: { backgroundColor: activeTheme.dark },
+            lightSquareStyle: { backgroundColor: activeTheme.light },
             dropSquareStyle: { boxShadow: 'inset 0 0 0 3px rgba(52, 211, 153, 0.8)' },
             arrowOptions: {
               ...defaultArrowOptions,
@@ -343,6 +371,71 @@ export function ChessBoardPane({
             squareRenderer,
           }}
         />
+
+        {/* Subtle board theme button */}
+        <button
+          type="button"
+          onClick={() => setShowThemePicker((v) => !v)}
+          className="absolute bottom-1.5 right-1.5 z-20 flex h-6 w-6 items-center justify-center rounded-md bg-black/45 text-slate-200 backdrop-blur-sm transition hover:bg-black/75 hover:text-white"
+          title="Board theme & animation settings"
+          aria-label="Board theme settings"
+        >
+          <Palette className="h-3.5 w-3.5" />
+        </button>
+
+        {showThemePicker && (
+          <div
+            className="absolute bottom-9 right-1.5 z-30 w-48 rounded-xl border border-slate-700 bg-[#12161f]/95 p-2.5 text-[11px] shadow-2xl backdrop-blur"
+            role="dialog"
+            aria-label="Board appearance settings"
+          >
+            <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Board Theme
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(Object.keys(BOARD_THEMES) as BoardThemeId[]).map((id) => {
+                const th = BOARD_THEMES[id];
+                const active = boardSettings.theme === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => updateBoardSetting({ theme: id })}
+                    className={`flex items-center gap-1.5 rounded-lg border px-1.5 py-1 text-left transition ${
+                      active
+                        ? 'border-emerald-400 bg-emerald-500/15 text-white'
+                        : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="flex h-3 w-3 shrink-0 overflow-hidden rounded-sm">
+                      <span className="h-full w-1/2" style={{ backgroundColor: th.light }} />
+                      <span className="h-full w-1/2" style={{ backgroundColor: th.dark }} />
+                    </span>
+                    <span className="truncate text-[10px] font-medium">{th.label.split(' ')[0]}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <label className="mt-2 flex cursor-pointer items-center justify-between text-[10px] text-slate-300">
+              <span>Move animations</span>
+              <input
+                type="checkbox"
+                checked={boardSettings.animations}
+                onChange={(e) => updateBoardSetting({ animations: e.target.checked })}
+                className="accent-emerald-500"
+              />
+            </label>
+            <label className="mt-1 flex cursor-pointer items-center justify-between text-[10px] text-slate-300">
+              <span>Legal moves list</span>
+              <input
+                type="checkbox"
+                checked={boardSettings.showLegalMovesBar}
+                onChange={(e) => updateBoardSetting({ showLegalMovesBar: e.target.checked })}
+                className="accent-emerald-500"
+              />
+            </label>
+          </div>
+        )}
 
         {/* Promotion Picker Overlay */}
         {pendingPromotion && (
@@ -395,7 +488,7 @@ export function ChessBoardPane({
       </div>
 
       {/* Check status & Selected Piece Legal Moves Bar */}
-      {showLegalMovesBar && (checkSquare || (selectedSquare && selectedPiece)) && (
+      {showLegalMovesBar && boardSettings.showLegalMovesBar && (checkSquare || (selectedSquare && selectedPiece)) && (
         <div
           className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-[#12161f] px-2.5 py-1.5 text-[11px]"
           aria-live="polite"

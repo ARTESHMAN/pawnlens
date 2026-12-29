@@ -14,6 +14,7 @@ import type { PlyAnalysis } from '../types/chess';
 import { CLASSIFICATION_META } from '../types/chess';
 import { formatEval } from '../analysis/metrics';
 import { detectThreats } from '../analysis/tactics';
+import { computePlyCpl } from '../analytics/playerAnalytics';
 import { useI18n } from '../i18n';
 import {
   PROVIDER_DEFAULTS,
@@ -233,12 +234,27 @@ export function CoachPanel({
         )}
 
         {/* Numeric metrics strip */}
-        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-800/90 pt-3">
+        <div className="mt-4 grid grid-cols-4 gap-2 border-t border-slate-800/90 pt-3">
           <div>
             <div className="text-[10px] text-slate-500">Eval Shift</div>
             <div className="font-mono text-xs font-semibold text-slate-200" dir="ltr">
               {formatEval(analysis.evalBefore.lines[0]?.score)} →{' '}
               {formatEval(analysis.evalAfter.lines[0]?.score)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-500">CPL</div>
+            <div
+              className={`font-mono text-xs font-semibold ${
+                computePlyCpl(analysis) >= 150
+                  ? 'text-rose-300'
+                  : computePlyCpl(analysis) >= 60
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+              }`}
+              dir="ltr"
+            >
+              {computePlyCpl(analysis)} cp
             </div>
           </div>
           <div>

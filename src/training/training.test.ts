@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
 import type { TrainingItemRecord } from '../persistence/db';
 import { applySm2Review, dailySeedFromDate, selectDailyPuzzles } from './srs';
-import { ENDGAME_DRILLS, OPENING_DRILLS, buildOpeningDrillFen } from './drills';
+import { ENDGAME_DRILLS, OPENING_DRILLS, buildOpeningDrillFen, exportOpeningDrillPgn } from './drills';
 
 describe('Phase 2E Training System & SM-2 SRS', () => {
   const baseItem: TrainingItemRecord = {
@@ -62,16 +62,20 @@ describe('Phase 2E Training System & SM-2 SRS', () => {
     for (const d of OPENING_DRILLS) {
       const fen = buildOpeningDrillFen(d, d.moves.length);
       expect(fen.split(' ').length).toBeGreaterThanOrEqual(4);
+      const pgn = exportOpeningDrillPgn(d);
+      expect(pgn).toContain(`[ECO "${d.eco}"]`);
     }
     for (const e of ENDGAME_DRILLS) {
       const b = new Chess(e.fen);
-      const uci = e.bestMoveUci;
-      const mv = b.move({
-        from: uci.slice(0, 2),
-        to: uci.slice(2, 4),
-        promotion: uci.length > 4 ? uci[4] : undefined,
-      });
-      expect(mv).not.toBeNull();
+      const seq = e.moves && e.moves.length > 0 ? e.moves : [e.bestMoveUci];
+      for (const uci of seq) {
+        const mv = b.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: uci.length > 4 ? uci[4] : undefined,
+        });
+        expect(mv, `${e.id}: ${uci}`).not.toBeNull();
+      }
     }
   });
 });

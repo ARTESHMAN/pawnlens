@@ -11,6 +11,7 @@ import { AlertTriangle, BarChart3, Lightbulb, TrendingUp } from 'lucide-react';
 import type { CachedGameAnalysis } from '../../types/chess';
 import { STORES, dbGetAll } from '../../persistence/db';
 import { computePlayerAnalytics } from '../../analytics/playerAnalytics';
+import { getAverageAccuracy, readPuzzleGlobalStats } from '../../training/puzzleStore';
 
 interface AnalyticsDashboardProps {
   username?: string;
@@ -24,10 +25,14 @@ export function AnalyticsDashboard({ username, onLaunchTraining }: AnalyticsDash
     void dbGetAll<CachedGameAnalysis>(STORES.analyses).then(setAnalyses);
   }, []);
 
-  const snapshot = useMemo(
-    () => computePlayerAnalytics(analyses, username),
-    [analyses, username],
-  );
+  const snapshot = useMemo(() => {
+    const ps = readPuzzleGlobalStats();
+    return computePlayerAnalytics(analyses, username, {
+      solvedCount: ps.solvedCount,
+      attemptedCount: ps.attemptedCount,
+      avgAccuracy: getAverageAccuracy(ps),
+    });
+  }, [analyses, username]);
 
   return (
     <main className="mx-auto w-full max-w-[1200px] flex-1 space-y-4 px-4 py-5">
@@ -53,21 +58,24 @@ export function AnalyticsDashboard({ username, onLaunchTraining }: AnalyticsDash
       </div>
 
       {/* Top KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {[
-          { label: 'Games Analyzed', value: String(snapshot.gamesAnalyzed), color: 'text-slate-100' },
-          { label: 'Overall Accuracy', value: `${snapshot.overallAccuracy}%`, color: 'text-emerald-300' },
-          { label: 'As White', value: `${snapshot.whiteAccuracy}%`, color: 'text-slate-100' },
-          { label: 'As Black', value: `${snapshot.blackAccuracy}%`, color: 'text-sky-300' },
+          { label: 'Games Analyzed', value: String(snapshot.gamesAnalyzed), color: 'text-slate-100', sub: 'local cache' },
+          { label: 'Overall Accuracy', value: `${snapshot.overallAccuracy}%`, color: 'text-emerald-300', sub: `W ${snapshot.whiteAccuracy}% / B ${snapshot.blackAccuracy}%` },
+          { label: 'Avg CPL', value: snapshot.gamesAnalyzed > 0 ? `${snapshot.averageCpl}` : '—', color: 'text-sky-300', sub: 'centipawns / move' },
+          { label: 'Blunder Rate', value: `${snapshot.blunderRate}%`, color: 'text-rose-300', sub: `mistakes ${snapshot.mistakeRate}%` },
+          { label: 'Puzzles Solved', value: String(snapshot.puzzleSolvedCount), color: 'text-amber-300', sub: snapshot.puzzleSuccessRate !== null ? `${snapshot.puzzleSuccessRate}% success` : 'start solving' },
+          { label: 'Est. Strength', value: snapshot.gamesAnalyzed > 0 ? snapshot.estimatedStrengthLabel.split(' ')[0] : '—', color: 'text-violet-300', sub: snapshot.gamesAnalyzed > 0 ? snapshot.estimatedStrengthLabel : 'separate from Elo' },
         ].map((kpi) => (
           <div
             key={kpi.label}
-            className="rounded-xl border border-slate-800 bg-[#12161f] p-3.5"
+            className="rounded-xl border border-slate-800 bg-[#12161f] p-3"
           >
             <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               {kpi.label}
             </div>
-            <div className={`mt-1 font-mono text-2xl font-bold ${kpi.color}`}>{kpi.value}</div>
+            <div className={`mt-1 font-mono text-xl font-bold ${kpi.color}`}>{kpi.value}</div>
+            <div className="mt-0.5 truncate text-[10px] text-slate-500">{kpi.sub}</div>
           </div>
         ))}
       </div>

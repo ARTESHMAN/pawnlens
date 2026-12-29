@@ -13,15 +13,51 @@ export interface PhaseStats {
   inaccuracies: number;
 }
 
+import { evalToCp } from '../analysis/metrics';
+
 export interface AnalyticsSnapshot {
   gamesAnalyzed: number;
   overallAccuracy: number;
   whiteAccuracy: number;
   blackAccuracy: number;
+  /** Average Centipawn Loss across tracked moves */
+  averageCpl: number;
+  /** Percentage of moves that were blunders (0..100) */
+  blunderRate: number;
+  /** Percentage of moves that were mistakes (0..100) */
+  mistakeRate: number;
+  /** Estimated practical skill tier based on ACPL — explicitly separate from official Elo */
+  estimatedStrengthLabel: string;
+  /** Optional puzzle stats merged from local puzzle store */
+  puzzleSuccessRate: number | null;
+  puzzleSolvedCount: number;
   phases: Record<GamePhase, PhaseStats>;
   topWeaknesses: Array<{ motif: string; count: number; recommendation: string }>;
-  trend: Array<{ label: string; date: string; accuracy: number; opening?: string }>;
+  trend: Array<{ label: string; date: string; accuracy: number; acpl?: number; opening?: string }>;
   recommendations: string[];
+}
+
+export function estimateStrengthFromAcpl(acpl: number): string {
+  if (acpl <= 20) return 'Master-level precision (est. 2100+)';
+  if (acpl <= 38) return 'Advanced club (est. 1700–2050)';
+  if (acpl <= 62) return 'Intermediate (est. 1300–1699)';
+  if (acpl <= 95) return 'Developing player (est. 900–1299)';
+  return 'Beginner tier (est. <900)';
+}
+
+export interface PlayerPuzzleMetrics {
+  solvedCount: number;
+  attemptedCount: number;
+  avgAccuracy: number | null;
+}
+
+export function computePlyCpl(ply: PlyAnalysis): number {
+  const before = ply.evalBefore.lines[0]?.score;
+  const after = ply.evalAfter.lines[0]?.score;
+  if (!before || !after) return 0;
+  const dir = ply.move.color === 'w' ? 1 : -1;
+  const diff = dir * (evalToCp(before) - evalToCp(after));
+  return Math.max(0, Math.min(1000, Math.round(diff)));
 }
 
 export function classifyPlyPhase(ply: PlyAnalysis): GamePhase {
@@ -67,13 +103,25 @@ function recommendationForMotif(motif: string): string {
 export function computePlayerAnalytics(
   analyses: CachedGameAnalysis[],
   targetUsername?: string,
+  puzzleMetrics?: PlayerPuzzleMetrics,
 ): AnalyticsSnapshot {
+  const puzzleSuccessRate =
+    puzzleMetrics && puzzleMetrics.attemptedCount > 0
+      ? Math.round((puzzleMetrics.solvedCount / puzzleMetrics.attemptedCount) * 1000) / 10
+      : null;
+
   if (analyses.length === 0) {
     return {
       gamesAnalyzed: 0,
       overallAccuracy: 0,
       whiteAccuracy: 0,
       blackAccuracy: 0,
+      averageCpl: 0,
+      blunderRate: 0,
+      mistakeRate: 0,
+      estimatedStrengthLabel: 'Insufficient data',
+      puzzleSuccessRate,
+      puzzleSolvedCount: puzzleMetrics?.solvedCount ?? 0,
       phases: { opening: emptyPhase(), middlegame: emptyPhase(), endgame: emptyPhase() },
       topWeaknesses: [],
       trend: [],
@@ -95,6 +143,10 @@ export function computePlayerAnalytics(
   let whiteCount = 0;
   let blackSum = 0;
   let blackCount = 0;
+  let totalTrackedMoves = 0;
+  let totalCplSum = 0;
+  let totalBlunders = 0;
+  let totalMistakes = 0;
 
   const sorted = [...analyses].sort((a, b) => a.timestamp - b.timestamp);
   const trend: AnalyticsSnapshot['trend'] = [];
@@ -123,22 +175,30 @@ export function computePlayerAnalytics(
           ? g.blackSummary.accuracy
           : (g.whiteSummary.accuracy + g.blackSummary.accuracy) / 2;
 
-    trend.push({
-      label: `#${idx + 1}`,
-      date: new Date(g.timestamp).toLocaleDateString(),
-      accuracy: Math.round(gameAcc * 10) / 10,
-      opening: g.opening?.name,
-    });
+    let gameCplSum = 0;
+    let gameTrackedMoves = 0;
 
     for (const ply of g.analyses) {
       if (trackedSide !== 'both' && ply.move.color !== trackedSide) continue;
+      const cpl = computePlyCpl(ply);
+      gameCplSum += cpl;
+      gameTrackedMoves++;
+      totalCplSum += cpl;
+      totalTrackedMoves++;
+
       const phase = classifyPlyPhase(ply);
       phases[phase].moves++;
       phaseAccSums[phase] += ply.accuracy;
       phaseLossSums[phase] += ply.winLoss;
-      if (ply.classification === 'blunder') phases[phase].blunders++;
-      else if (ply.classification === 'mistake') phases[phase].mistakes++;
-      else if (ply.classification === 'inaccuracy') phases[phase].inaccuracies++;
+      if (ply.classification === 'blunder') {
+        phases[phase].blunders++;
+        totalBlunders++;
+      } else if (ply.classification === 'mistake') {
+        phases[phase].mistakes++;
+        totalMistakes++;
+      } else if (ply.classification === 'inaccuracy') {
+        phases[phase].inaccuracies++;
+      }
 
       if (['inaccuracy', 'mistake', 'miss', 'blunder'].includes(ply.classification)) {
         for (const tag of ply.coach.tags) {
@@ -146,6 +206,14 @@ export function computePlayerAnalytics(
         }
       }
     }
+
+    trend.push({
+      label: `#${idx + 1}`,
+      date: new Date(g.timestamp).toLocaleDateString(),
+      accuracy: Math.round(gameAcc * 10) / 10,
+      acpl: gameTrackedMoves > 0 ? Math.round(gameCplSum / gameTrackedMoves) : 0,
+      opening: g.opening?.name,
+    });
   }
 
   for (const ph of ['opening', 'middlegame', 'endgame'] as GamePhase[]) {
@@ -162,6 +230,13 @@ export function computePlayerAnalytics(
     whiteCount + blackCount > 0
       ? Math.round(((whiteSum + blackSum) / (whiteCount + blackCount)) * 10) / 10
       : 0;
+  const averageCpl = totalTrackedMoves > 0 ? Math.round(totalCplSum / totalTrackedMoves) : 0;
+  const blunderRate =
+    totalTrackedMoves > 0 ? Math.round((totalBlunders / totalTrackedMoves) * 1000) / 10 : 0;
+  const mistakeRate =
+    totalTrackedMoves > 0 ? Math.round((totalMistakes / totalTrackedMoves) * 1000) / 10 : 0;
+  const estimatedStrengthLabel =
+    totalTrackedMoves > 0 ? estimateStrengthFromAcpl(averageCpl) : 'Insufficient data';
 
   const topWeaknesses = Array.from(motifCounts.entries())
     .sort((a, b) => b[1] - a[1])
@@ -212,6 +287,12 @@ export function computePlayerAnalytics(
     overallAccuracy,
     whiteAccuracy,
     blackAccuracy,
+    averageCpl,
+    blunderRate,
+    mistakeRate,
+    estimatedStrengthLabel,
+    puzzleSuccessRate,
+    puzzleSolvedCount: puzzleMetrics?.solvedCount ?? 0,
     phases,
     topWeaknesses,
     trend,

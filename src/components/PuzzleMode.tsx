@@ -32,11 +32,13 @@ import {
 } from 'lucide-react';
 import type {
   AciAnalysisResult,
+  CachedGameAnalysis,
   PuzzleDifficulty,
   PuzzleItem,
   PuzzleLengthFilter,
 } from '../types/chess';
-import type { PuzzleProgressRecord } from '../persistence/db';
+import { STORES, dbGetAll, type PuzzleProgressRecord } from '../persistence/db';
+import { computePlayerAnalytics } from '../analytics/playerAnalytics';
 import { analyzeWithACI, formatAciEval } from '../engine/aciEngine';
 import { playChessSound, soundForSan } from '../services/audio';
 import { ChessBoardPane } from './ChessBoardPane';
@@ -56,6 +58,7 @@ import {
   matchesDifficultyFilter,
   matchesLengthFilter,
   parseAndValidateLichessCsv,
+  recommendAdaptivePuzzles,
   requestPuzzleHint,
   resetPuzzleSession,
   revealPuzzleSolution,
@@ -98,6 +101,8 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
   const [samplePuzzles, setSamplePuzzles] = useState<PuzzleItem[]>([]);
   const [importedPuzzles, setImportedPuzzles] = useState<PuzzleItem[]>([]);
   const [progressMap, setProgressMap] = useState<Map<string, PuzzleProgressRecord>>(() => new Map());
+  const [weakMotifs, setWeakMotifs] = useState<string[]>([]);
+  const [adaptiveMode, setAdaptiveMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -153,9 +158,12 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
         .catch(() => [] as PuzzleItem[]),
       loadImportedPuzzles().catch(() => [] as PuzzleItem[]),
       loadAllPuzzleProgress().catch(() => new Map<string, PuzzleProgressRecord>()),
+      dbGetAll<CachedGameAnalysis>(STORES.analyses).catch(() => [] as CachedGameAnalysis[]),
     ])
-      .then(([rawSamples, imported, prog]) => {
+      .then(([rawSamples, imported, prog, analyses]) => {
         if (cancelled) return;
+        const analytics = computePlayerAnalytics(analyses);
+        setWeakMotifs(analytics.topWeaknesses.map((w) => w.motif));
         const validSamples: PuzzleItem[] = [];
         for (const p of Array.isArray(rawSamples) ? rawSamples : []) {
           const check = validatePuzzle({ ...p, source: 'sample' });
@@ -216,7 +224,32 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
       .map(([theme, count]) => ({ theme, count }));
   }, [allPuzzles, includePartialSamples]);
 
+  const adaptiveRecommendations = useMemo(() => {
+    const avgAcc = getAverageAccuracy(stats);
+    const estRating =
+      avgAcc !== null
+        ? avgAcc >= 85
+          ? 1650
+          : avgAcc >= 65
+            ? 1350
+            : 1050
+        : 1250;
+    return recommendAdaptivePuzzles(allPuzzles, progressMap, {
+      targetRating: estRating,
+      weakMotifs,
+      puzzleStats: {
+        solvedCount: stats.solvedCount,
+        avgAccuracy: avgAcc,
+        avgTimeMs: getAverageSolveTimeMs(stats),
+      },
+      limit: 30,
+    });
+  }, [allPuzzles, progressMap, stats, weakMotifs]);
+
   const filteredPuzzles = useMemo(() => {
+    if (adaptiveMode) {
+      return adaptiveRecommendations.map((r) => r.puzzle);
+    }
     return allPuzzles.filter((p) => {
       if (!includePartialSamples && isPartialSamplePuzzle(p)) return false;
       if (!matchesDifficultyFilter(p.rating, difficultyFilter)) return false;
@@ -226,7 +259,7 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
       if (statusFilter === 'unsolved' && progressMap.get(p.id)?.completed) return false;
       return true;
     });
-  }, [allPuzzles, includePartialSamples, difficultyFilter, lengthFilter, themeFilter, statusFilter, progressMap]);
+  }, [adaptiveMode, adaptiveRecommendations, allPuzzles, includePartialSamples, difficultyFilter, lengthFilter, themeFilter, statusFilter, progressMap]);
 
   const safeIndex = filteredPuzzles.length > 0 ? Math.min(currentIndex, filteredPuzzles.length - 1) : 0;
   const puzzle = filteredPuzzles[safeIndex] ?? null;
@@ -1197,6 +1230,22 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
           )}
 
           <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAdaptiveMode((v) => !v);
+                setCurrentIndex(0);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                adaptiveMode
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+              title="Adaptive recommendations targeting your rating and recurring mistakes"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+              {adaptiveMode ? 'For You: ON' : 'For You'}
+            </button>
             <button
               type="button"
               disabled={filteredPuzzles.length <= 1}

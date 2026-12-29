@@ -8,6 +8,7 @@ import {
   buildSolutionReview,
   computePuzzleAccuracy,
   createPuzzleSession,
+  explainWrongPuzzleMove,
   getPuzzleDifficulty,
   getPuzzleLengthLabel,
   getPuzzleMateDistance,
@@ -16,6 +17,7 @@ import {
   matchesDifficultyFilter,
   matchesLengthFilter,
   parseAndValidateLichessCsv,
+  recommendAdaptivePuzzles,
   requestPuzzleHint,
   resetPuzzleSession,
   revealPuzzleSolution,
@@ -394,5 +396,86 @@ describe('Lichess Puzzle CSV Import & Persistence', () => {
     expect(getPuzzleDifficulty(2200)).toBe('expert');
     expect(matchesDifficultyFilter(1450, 'intermediate')).toBe(true);
     expect(matchesDifficultyFilter(1450, 'advanced')).toBe(false);
+  });
+});
+
+describe('Puzzle Engine — Special Moves, Mistake Explanations & Adaptive Recommender', () => {
+  it('supports promotion, castling, and en passant inside puzzles', () => {
+    // 1. Promotion puzzle
+    const promoPuzzle: PuzzleItem = {
+      id: 'spec-promo',
+      fen: '4k3/3P4/8/8/8/8/8/4K3 w - - 0 1',
+      bestMove: 'd7d8q',
+      moves: ['d7d8q'],
+      turn: 'w',
+      rating: 900,
+      themes: ['promotion', 'oneMove'],
+      source: 'builtin',
+    };
+    expect(validatePuzzle(promoPuzzle).valid).toBe(true);
+    const promoRes = submitPlayerMove(createPuzzleSession(promoPuzzle), 'd7', 'd8', 'q');
+    expect(promoRes.result).toBe('solved');
+
+    // 2. Castling puzzle
+    const castlePuzzle: PuzzleItem = {
+      id: 'spec-castle',
+      fen: '4k3/8/8/8/8/8/8/4K2R w K - 0 1',
+      bestMove: 'e1g1',
+      moves: ['e1g1'],
+      turn: 'w',
+      rating: 950,
+      themes: ['oneMove'],
+      source: 'builtin',
+    };
+    expect(validatePuzzle(castlePuzzle).valid).toBe(true);
+    const castleRes = submitPlayerMove(createPuzzleSession(castlePuzzle), 'e1', 'g1');
+    expect(castleRes.result).toBe('solved');
+    if (castleRes.result === 'solved') expect(castleRes.move.san).toBe('O-O');
+
+    // 3. En passant puzzle
+    const epPuzzle: PuzzleItem = {
+      id: 'spec-ep',
+      fen: '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2',
+      bestMove: 'e5d6',
+      moves: ['e5d6'],
+      turn: 'w',
+      rating: 1000,
+      themes: ['enPassant', 'oneMove'],
+      source: 'builtin',
+    };
+    expect(validatePuzzle(epPuzzle).valid).toBe(true);
+    const epRes = submitPlayerMove(createPuzzleSession(epPuzzle), 'e5', 'd6');
+    expect(epRes.result).toBe('solved');
+    if (epRes.result === 'solved') expect(epRes.move.san).toBe('exd6');
+  });
+
+  it('explains why a wrong move fails (hanging mate or piece)', () => {
+    const p = BUILTIN_PUZZLES.find((x) => x.id === 'pl-m1-backrank')!;
+    const s = createPuzzleSession(p);
+    const wrong = submitPlayerMove(s, 'g1', 'f1');
+    expect(wrong.result).toBe('wrong');
+    if (wrong.result !== 'wrong') return;
+    expect(wrong.state.feedback.message).toContain('immediate checkmate');
+
+    const exp = explainWrongPuzzleMove(p.fen, wrong.move, p.bestMove);
+    expect(exp.reasons.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('recommends unsolved puzzles targeting weak motifs near player rating', () => {
+    const prog = new Map<string, { completed: boolean; mistakes: number; hintsUsed: number; bestTimeMs?: number }>();
+    // Mark mateIn1 backrank as already mastered cleanly
+    prog.set('pl-m1-backrank', { completed: true, mistakes: 0, hintsUsed: 0, bestTimeMs: 2000 });
+    // Mark smothered mate as missed previously
+    prog.set('pl-m2-smothered', { completed: false, mistakes: 2, hintsUsed: 1 });
+
+    const recs = recommendAdaptivePuzzles(BUILTIN_PUZZLES, prog, {
+      targetRating: 1350,
+      weakMotifs: ['Missed Mate'],
+      puzzleStats: { solvedCount: 5, avgAccuracy: 72, avgTimeMs: 8000 },
+      limit: 5,
+    });
+    expect(recs.length).toBe(5);
+    expect(recs[0].puzzle.id).toBe('pl-m2-smothered');
+    expect(recs.some((r) => r.puzzle.id === 'pl-m1-backrank')).toBe(false);
   });
 });
