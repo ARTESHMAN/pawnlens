@@ -1,0 +1,147 @@
+name: Build & Release Multi-Platform Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish to (e.g. v1.1.0)'
+        required: false
+        default: 'v1.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    name: Windows Installer (EXE)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx electron-builder --win nsis --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: release/*.exe
+          if-no-files-found: error
+
+  linux-packages:
+    name: Linux Packages (DEB, Arch PACMAN, AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools fakeroot dpkg rpm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx electron-builder --linux deb pacman AppImage --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            release/*.deb
+            release/*.pacman
+            release/*.AppImage
+          if-no-files-found: error
+
+  android-apk:
+    name: Android APK (Safe-Area Fixed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - run: npm run build
+      - name: Install Capacitor Android & Status Bar plugin
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/status-bar
+      - name: Initialize Android project & configure dark non-overlapping status bar
+        run: |
+          npx cap add android
+          node scripts/patch-android-statusbar.mjs
+          npx cap sync android
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Prepare versioned APK
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p release-android
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-android/PawnLens-${VERSION}-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-android/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [windows-exe, linux-packages, android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect release assets
+        run: |
+          mkdir -p dist-release
+          find artifacts -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.pacman' -o -name '*.AppImage' -o -name '*.apk' \) -exec cp {} dist-release/ \;
+          ls -lh dist-release/
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="${{ github.event.inputs.tag || 'v1.1.0' }}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            printf '%s\n' \
+              "Cross-platform PawnLens release built automatically via GitHub Actions." \
+              "" \
+              "### Downloads" \
+              "- **Windows**: PawnLens-Setup-*.exe" \
+              "- **Android (status bar / safe-area fixed)**: PawnLens-*-android.apk" \
+              "- **Debian / Ubuntu**: PawnLens-*-amd64.deb" \
+              "- **Arch Linux**: PawnLens-*-x64.pacman (\`sudo pacman -U PawnLens-*-x64.pacman\`)" \
+              "- **Universal Linux**: PawnLens-*-x64.AppImage" \
+              "" \
+              "### What's New" \
+              "- Chess.com-style piece click highlight, quiet legal move dots, and hollow capture rings" \
+              "- Vivid red check/checkmate highlight & clickable SAN legal-moves strip" \
+              "- Fixed repeating puzzles: full 1,026+ puzzle pool shuffled per session with persistent unseen-first tracking" \
+              > /tmp/release-notes.md
+            gh release create "$TAG" dist-release/* \
+              --title "PawnLens ${TAG} — Windows, Android APK, Debian & Arch" \
+              --notes-file /tmp/release-notes.md
+          fi

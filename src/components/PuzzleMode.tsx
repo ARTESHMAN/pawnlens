@@ -71,14 +71,18 @@ import {
   buildUpdatedProgressRecord,
   clearAllPuzzleProgress,
   clearImportedPuzzles,
+  clearSeenPuzzleIds,
   defaultPuzzleStats,
   getAverageAccuracy,
   getAverageSolveTimeMs,
   loadAllPuzzleProgress,
   loadImportedPuzzles,
+  markPuzzleSeen,
   readPuzzleGlobalStats,
+  readSeenPuzzleIds,
   saveImportedPuzzles,
   savePuzzleProgress,
+  shuffleArray,
   writePuzzleGlobalStats,
   type PuzzleGlobalStats,
 } from '../training/puzzleStore';
@@ -106,12 +110,14 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Filters
+  // Filters — default to FULL 1,026+ shuffled pool so puzzles never repeat!
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | PuzzleDifficulty>('all');
   const [lengthFilter, setLengthFilter] = useState<PuzzleLengthFilter>('all');
   const [themeFilter, setThemeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [includePartialSamples, setIncludePartialSamples] = useState(false);
+  const [includePartialSamples, setIncludePartialSamples] = useState(true);
+  const [shuffleNonce, setShuffleNonce] = useState(0);
+  const [seenIds, setSeenIds] = useState<string[]>(() => readSeenPuzzleIds());
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [manualFlip, setManualFlip] = useState(false);
@@ -247,19 +253,41 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
   }, [allPuzzles, progressMap, stats, weakMotifs]);
 
   const filteredPuzzles = useMemo(() => {
-    if (adaptiveMode) {
-      return adaptiveRecommendations.map((r) => r.puzzle);
+    void shuffleNonce;
+    const base = adaptiveMode
+      ? adaptiveRecommendations.map((r) => r.puzzle)
+      : allPuzzles.filter((p) => {
+          if (!includePartialSamples && isPartialSamplePuzzle(p)) return false;
+          if (!matchesDifficultyFilter(p.rating, difficultyFilter)) return false;
+          if (!matchesLengthFilter(p, lengthFilter)) return false;
+          if (themeFilter !== 'all' && !(p.themes ?? []).includes(themeFilter)) return false;
+          if (statusFilter === 'solved' && !progressMap.get(p.id)?.completed) return false;
+          if (statusFilter === 'unsolved' && progressMap.get(p.id)?.completed) return false;
+          return true;
+        });
+
+    if (adaptiveMode) return base;
+
+    // Shuffle deterministically per deck nonce, always placing UNSEEN & UNSOLVED puzzles first!
+    const seenSet = new Set(seenIds);
+    const unseenUnsolved: PuzzleItem[] = [];
+    const seenUnsolved: PuzzleItem[] = [];
+    const solved: PuzzleItem[] = [];
+    for (const p of base) {
+      if (progressMap.get(p.id)?.completed) {
+        solved.push(p);
+      } else if (seenSet.has(p.id)) {
+        seenUnsolved.push(p);
+      } else {
+        unseenUnsolved.push(p);
+      }
     }
-    return allPuzzles.filter((p) => {
-      if (!includePartialSamples && isPartialSamplePuzzle(p)) return false;
-      if (!matchesDifficultyFilter(p.rating, difficultyFilter)) return false;
-      if (!matchesLengthFilter(p, lengthFilter)) return false;
-      if (themeFilter !== 'all' && !(p.themes ?? []).includes(themeFilter)) return false;
-      if (statusFilter === 'solved' && !progressMap.get(p.id)?.completed) return false;
-      if (statusFilter === 'unsolved' && progressMap.get(p.id)?.completed) return false;
-      return true;
-    });
-  }, [adaptiveMode, adaptiveRecommendations, allPuzzles, includePartialSamples, difficultyFilter, lengthFilter, themeFilter, statusFilter, progressMap]);
+    return [
+      ...shuffleArray(unseenUnsolved),
+      ...shuffleArray(seenUnsolved),
+      ...shuffleArray(solved),
+    ];
+  }, [adaptiveMode, adaptiveRecommendations, allPuzzles, includePartialSamples, difficultyFilter, lengthFilter, themeFilter, statusFilter, progressMap, shuffleNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const safeIndex = filteredPuzzles.length > 0 ? Math.min(currentIndex, filteredPuzzles.length - 1) : 0;
   const puzzle = filteredPuzzles[safeIndex] ?? null;
@@ -286,6 +314,11 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
     setLiveSeconds(0);
     if (puzzle) {
       setSession(createPuzzleSession(puzzle));
+      // Remember seen puzzles persistently so the deck never repeats the same puzzles!
+      setSeenIds((prev) => {
+        if (prev[prev.length - 1] === puzzle.id) return prev;
+        return markPuzzleSeen(puzzle.id);
+      });
     } else {
       setSession(null);
     }
@@ -477,9 +510,8 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
 
   const handleShuffle = () => {
     if (filteredPuzzles.length <= 1) return;
-    let next = Math.floor(Math.random() * filteredPuzzles.length);
-    if (next === safeIndex) next = (next + 1) % filteredPuzzles.length;
-    goToIndex(next);
+    setShuffleNonce((n) => n + 1);
+    setCurrentIndex(0);
   };
 
   const handleAskAci = async () => {
@@ -1131,7 +1163,9 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
               </h3>
             </div>
             <span className="font-mono text-[10px] text-slate-400">
-              {filteredPuzzles.length} shown
+              {filteredPuzzles.length} total •{' '}
+              {filteredPuzzles.filter((p) => !seenIds.includes(p.id) && !progressMap.get(p.id)?.completed).length}{' '}
+              unseen
             </span>
           </div>
 
@@ -1279,10 +1313,13 @@ export function PuzzleMode({ soundEnabled }: PuzzleModeProps) {
                 const reset = defaultPuzzleStats();
                 setStats(reset);
                 writePuzzleGlobalStats(reset);
+                clearSeenPuzzleIds();
+                setSeenIds([]);
+                setShuffleNonce((n) => n + 1);
                 void clearAllPuzzleProgress().then(() => setProgressMap(new Map()));
               }}
               className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 px-2 py-1.5 text-[11px] font-medium text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-              title="Reset all stats and solved progress"
+              title="Reset all stats, seen history, and solved progress"
             >
               <RotateCcw className="h-3 w-3" />
             </button>

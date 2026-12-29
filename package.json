@@ -1,8 +1,9 @@
 {
   "name": "pawnlens",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "PawnLens — Local-first Chess Analysis, Multi-Move Tactical Puzzles, AI Coaching & Training Platform",
-  "author": "Ali Moghaddam",
+  "author": "Ali Moghaddam <ali.moghaddam@users.noreply.github.com>",
+  "homepage": "https://github.com/ARTESHMAN/pawnlens",
   "main": "electron/main.cjs",
   "scripts": {
     "test": "vitest run",
@@ -11,7 +12,8 @@
     "preview": "vite preview",
     "test:watch": "vitest",
     "desktop:dev": "electron .",
-    "desktop:build": "npm run build && electron-builder --win nsis"
+    "desktop:build": "npm run build && electron-builder --win nsis",
+    "linux:build": "npm run build && electron-builder --linux deb pacman AppImage"
   },
   "build": {
     "appId": "com.arteshman.pawnlens",
@@ -45,6 +47,48 @@
       "createStartMenuShortcut": true,
       "shortcutName": "PawnLens",
       "deleteAppDataOnUninstall": false
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Game",
+      "maintainer": "Ali Moghaddam <ali.moghaddam@users.noreply.github.com>",
+      "synopsis": "Local-first Chess Game Review, Multi-Move Puzzles & AI Coaching",
+      "desktop": {
+        "entry": {
+          "Name": "PawnLens",
+          "Comment": "Local-first Chess Game Review & Analysis Platform",
+          "Categories": "Game;BoardGame;"
+        }
+      },
+      "target": [
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "pacman",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "artifactName": "PawnLens-${version}-amd64.deb"
+    },
+    "pacman": {
+      "artifactName": "PawnLens-${version}-x64.pacman"
+    },
+    "appImage": {
+      "artifactName": "PawnLens-${version}-x64.AppImage"
     }
   },
   "keywords": [],

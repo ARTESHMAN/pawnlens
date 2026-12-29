@@ -1,0 +1,28 @@
+# Maintainer: Ali Moghaddam <ali.moghaddam@users.noreply.github.com>
+pkgname=pawnlens-bin
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Local-first Chess Analysis, Multi-Move Tactical Puzzles, AI Coaching & Training Platform"
+arch=('x86_64')
+url="https://github.com/ARTESHMAN/pawnlens"
+license=('MIT')
+depends=('gtk3' 'nss' 'alsa-lib' 'libxss' 'libnotify' 'libxtst' 'xdg-utils' 'at-spi2-core' 'libsecret')
+provides=('pawnlens')
+conflicts=('pawnlens')
+source=("PawnLens-${pkgver}-x64.AppImage::https://github.com/ARTESHMAN/pawnlens/releases/download/v${pkgver}/PawnLens-${pkgver}-x64.AppImage")
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/PawnLens-${pkgver}-x64.AppImage" "${pkgdir}/opt/pawnlens/PawnLens.AppImage"
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -sf /opt/pawnlens/PawnLens.AppImage "${pkgdir}/usr/bin/pawnlens"
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/pawnlens.desktop" <<EOF
+[Desktop Entry]
+Name=PawnLens
+Comment=Local-first Chess Game Review & Analysis Platform
+Exec=/usr/bin/pawnlens %U
+Terminal=false
+Type=Application
+Categories=Game;BoardGame;
+EOF
+}

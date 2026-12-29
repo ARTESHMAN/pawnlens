@@ -10,6 +10,48 @@ import {
 
 const STATS_STORAGE_KEY = 'pawnlens:puzzle-stats';
 const DAILY_STORAGE_KEY = 'pawnlens:daily-challenge';
+const SEEN_STORAGE_KEY = 'pawnlens:seen-puzzles';
+const MAX_SEEN_HISTORY = 500;
+
+export function readSeenPuzzleIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SEEN_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markPuzzleSeen(puzzleId: string): string[] {
+  const prev = readSeenPuzzleIds().filter((id) => id !== puzzleId);
+  const next = [...prev, puzzleId].slice(-MAX_SEEN_HISTORY);
+  try {
+    window.localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function clearSeenPuzzleIds(): void {
+  try {
+    window.localStorage.removeItem(SEEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** Fisher-Yates shuffle returning a new randomized array. */
+export function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
 
 export interface PuzzleGlobalStats {
   solvedCount: number;
