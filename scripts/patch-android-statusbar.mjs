@@ -47,7 +47,8 @@ const iconSrc = path.join('build', 'icon.png');
 const resDir = path.join('android', 'app', 'src', 'main', 'res');
 if (fs.existsSync(iconSrc) && fs.existsSync(resDir)) {
   for (const entry of fs.readdirSync(resDir)) {
-    if (entry.startsWith('mipmap-')) {
+    // Skip adaptive XML folders like mipmap-anydpi-v26 to avoid duplicate resource errors
+    if (entry.startsWith('mipmap-') && !entry.includes('anydpi')) {
       const targetDir = path.join(resDir, entry);
       if (fs.statSync(targetDir).isDirectory()) {
         fs.copyFileSync(iconSrc, path.join(targetDir, 'ic_launcher.png'));
@@ -56,5 +57,5 @@ if (fs.existsSync(iconSrc) && fs.existsSync(resDir)) {
       }
     }
   }
-  console.log('Copied build/icon.png into Android mipmap directories.');
+  console.log('Copied build/icon.png into Android density mipmap directories.');
 }
