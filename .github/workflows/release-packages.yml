@@ -69,11 +69,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses (using pre-installed runner SDK)
+        run: |
+          SDK_BIN=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDK_BIN" ]; then
+            yes | "$SDK_BIN" --licenses >/dev/null || true
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" || true
+          ls "$ANDROID_HOME/build-tools" || true
       - run: npm ci
       - run: npm run build
       - name: Install Capacitor Android & Status Bar plugin
