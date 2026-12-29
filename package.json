@@ -1,14 +1,51 @@
 {
-  "name": "chess",
+  "name": "pawnlens",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "PawnLens — Local-first Chess Analysis, Multi-Move Tactical Puzzles, AI Coaching & Training Platform",
+  "author": "Ali Moghaddam",
+  "main": "electron/main.cjs",
   "scripts": {
     "test": "vitest run",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "desktop:dev": "electron .",
+    "desktop:build": "npm run build && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.arteshman.pawnlens",
+    "productName": "PawnLens",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "PawnLens-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PawnLens",
+      "deleteAppDataOnUninstall": false
+    }
   },
   "keywords": [],
   "type": "module",
@@ -27,6 +64,8 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",

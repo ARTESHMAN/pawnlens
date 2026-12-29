@@ -4,6 +4,7 @@ node_modules/
 # Build output
 dist/
 dist-ssr/
+release/
 *.local
 
 # Vite / TypeScript caches
