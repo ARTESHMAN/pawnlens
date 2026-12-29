@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish to (e.g. v1.2.1)'
+        description: 'Release tag to publish to (e.g. v1.2.2)'
         required: false
-        default: 'v1.2.1'
+        default: 'v1.2.2'
 
 permissions:
   contents: write
@@ -129,7 +129,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="${{ github.event.inputs.tag || 'v1.2.1' }}"
+            TAG="${{ github.event.inputs.tag || 'v1.2.2' }}"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-release/* --clobber
@@ -147,7 +147,7 @@ jobs:
               "### What's New" \
               "- Chess.com-style Game Review Coach card with Prev/Next Mistake buttons (shortcut M), Key Moments strip, Show Best, and Retry" \
               "- Fixed duplicate-looking classification breakdown with a clean single White / Move Type / Black table" \
-              "- FIXED legal move dots, capture rings, yellow selection, last-move, hint, and best-move highlights (react-chessboard v5 squareRenderer now renders every Chess.com-style overlay on both click & drag)" \
+              "- FIXED Chess.com past games import across Desktop (EXE/DEB/Arch/AppImage), Web, and Android APK (local proxy enabled on localhost/127.0.0.1, redirect/timeout handling, profile URL/@handle support, empty-month lookback, Refresh button, and fast non-blocking list rendering)" \
               "- Vivid red check/checkmate highlight & clickable SAN legal-moves strip" \
               "- Full 1,026+ puzzle pool shuffled per session with persistent unseen-first tracking" \
               > /tmp/release-notes.md

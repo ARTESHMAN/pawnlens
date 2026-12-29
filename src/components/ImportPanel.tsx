@@ -6,15 +6,18 @@ import {
   Download,
   FileUp,
   Loader2,
+  RefreshCw,
   Search,
   Sparkles,
 } from 'lucide-react';
 import type { ChessComGameItem } from '../types/chess';
 import {
   ChessComImportError,
+  fetchLatestNonEmptyGames,
   fetchMonthlyGames,
   fetchPlayerArchives,
   formatTimeControl,
+  normalizeChessComUsername,
   type MonthlyArchiveOption,
 } from '../services/chesscom';
 import { SAMPLE_GAMES } from '../analysis/samples';
@@ -80,28 +83,36 @@ export function ImportPanel({
   const didAutoFetchRef = useRef(false);
 
   const loadUserArchives = useCallback(
-    async (targetUser: string) => {
-      const clean = targetUser.trim();
-      if (!clean) return;
+    async (targetUser: string, forceRefresh = false) => {
+      const clean = normalizeChessComUsername(targetUser);
+      if (!clean) {
+        setApiError('Please enter a valid Chess.com username.');
+        return;
+      }
+      setUsername(clean);
       setApiError(null);
       setArchives([]);
       setGames([]);
       setLoadingArchives(true);
       try {
-        const list = await fetchPlayerArchives(clean);
+        const list = await fetchPlayerArchives(clean, forceRefresh);
         if (list.length === 0) {
-          setApiError('No public game archives found for this user.');
+          setApiError(`No public game archives found for "${clean}" on Chess.com.`);
           return;
         }
         setActiveUsername(clean);
         onUsernameChange(clean);
         setArchives(list);
-        const latest = list[0];
-        setSelectedArchivePath(latest.path);
         setLoadingGames(true);
         try {
-          const g = await fetchMonthlyGames(latest);
-          setGames(g);
+          const latest = await fetchLatestNonEmptyGames(list, forceRefresh, 4);
+          if (latest) {
+            setSelectedArchivePath(latest.archive.path);
+            setGames(latest.games);
+            if (latest.games.length === 0) {
+              setApiError(`No standard chess games with PGN found in the most recent months for "${clean}".`);
+            }
+          }
         } finally {
           setLoadingGames(false);
         }
@@ -127,7 +138,7 @@ export function ImportPanel({
 
   const handleFetchArchives = async (e: React.FormEvent) => {
     e.preventDefault();
-    await loadUserArchives(username);
+    await loadUserArchives(username, true);
   };
 
   const handleSelectArchive = async (path: string) => {
@@ -156,7 +167,7 @@ export function ImportPanel({
   const cachedUrlSet = useMemo(() => {
     const set = new Set<string>();
     if (cachedGameIds.size === 0) return set;
-    for (const g of games) {
+    for (const g of filteredGames.slice(0, 60)) {
       if (!g.pgn) continue;
       try {
         if (cachedGameIds.has(parsePgnToGame(g.pgn).id)) {
@@ -167,7 +178,7 @@ export function ImportPanel({
       }
     }
     return set;
-  }, [games, cachedGameIds]);
+  }, [filteredGames, cachedGameIds]);
 
   const handleGameClick = (g: ChessComGameItem) => {
     if (!g.pgn) return;
@@ -293,6 +304,16 @@ export function ImportPanel({
               <span className="shrink-0 font-mono text-[10px] text-slate-400">
                 {filteredGames.length} games
               </span>
+              <button
+                type="button"
+                disabled={loadingGames || loadingArchives}
+                onClick={() => void loadUserArchives(activeUsername || username, true)}
+                className="rounded-lg border border-slate-700 bg-[#0c0f15] p-1.5 text-slate-300 transition hover:border-emerald-500/50 hover:text-white disabled:opacity-40"
+                title="Refresh games from Chess.com"
+                aria-label="Refresh games"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingGames ? 'animate-spin' : ''}`} />
+              </button>
             </div>
 
             {/* Time class filter pills */}

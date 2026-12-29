@@ -2,6 +2,7 @@ import type { ChessComGameItem } from '../types/chess';
 
 const DIRECT_BASE = 'https://api.chess.com';
 const PROXY_BASE = '/api/chesscom';
+const REQUEST_TIMEOUT_MS = 12_000;
 
 export class ChessComImportError extends Error {
   constructor(message: string, readonly isBlockedOrCors = false) {
@@ -11,12 +12,54 @@ export class ChessComImportError extends Error {
 }
 
 /**
+ * Extracts and normalizes a Chess.com username from plain input, `@handle`,
+ * or profile URLs such as `https://www.chess.com/member/hikaru`.
+ */
+export function normalizeChessComUsername(input: string): string {
+  let clean = input.trim();
+  if (!clean) return '';
+
+  // Handle full or partial Chess.com profile URLs
+  const urlMatch = clean.match(/chess\.com\/(?:member|players)\/([^/?#\s]+)/i);
+  if (urlMatch?.[1]) {
+    clean = urlMatch[1];
+  }
+
+  // Strip leading @ and trailing slashes
+  clean = clean.replace(/^@+/, '').replace(/\/+$/, '').trim().toLowerCase();
+  return clean;
+}
+
+function shouldTryLocalProxy(): boolean {
+  if (import.meta.env.DEV) return true;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  const proto = window.location.protocol;
+  // Electron desktop serves dist/ over http://127.0.0.1:<port> with built-in /api/chesscom proxy
+  return (proto === 'http:' || proto === 'https:') && (host === '127.0.0.1' || host === 'localhost');
+}
+
+async function fetchWithTimeout(url: string): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+/**
  * Fetches JSON from Chess.com PubAPI without setting forbidden browser headers
- * like `User-Agent`. In Vite dev mode, tries `/api/chesscom` proxy first (which attaches
- * a compliant User-Agent header server-side), then gracefully falls back to the direct URL.
+ * like `User-Agent`. Uses the local `/api/chesscom` proxy whenever available
+ * (Vite dev server & Electron desktop app), then gracefully falls back to
+ * `https://api.chess.com` directly (used on Android APK and hosted web builds).
  */
 async function fetchPubApiJson<T>(path: string): Promise<T> {
-  const candidates = import.meta.env.DEV
+  const candidates = shouldTryLocalProxy()
     ? [`${PROXY_BASE}${path}`, `${DIRECT_BASE}${path}`]
     : [`${DIRECT_BASE}${path}`];
 
@@ -25,16 +68,16 @@ async function fetchPubApiJson<T>(path: string): Promise<T> {
 
   for (const url of candidates) {
     try {
-      const response = await fetch(url, {
-        headers: { Accept: 'application/json' },
-      });
+      const response = await fetchWithTimeout(url);
 
-      if (response.status === 404) {
-        throw new ChessComImportError('Chess.com user or archive not found (404).');
+      if (response.status === 404 || response.status === 410) {
+        throw new ChessComImportError(
+          'Chess.com user or archive not found (404). Check spelling of your username.',
+        );
       }
       if (response.status === 429) {
         throw new ChessComImportError(
-          'Rate limited by Chess.com (429). Please wait a moment or paste PGN manually.',
+          'Rate limited by Chess.com (429). Please wait a moment and try again, or paste PGN manually.',
           true,
         );
       }
@@ -43,11 +86,16 @@ async function fetchPubApiJson<T>(path: string): Promise<T> {
         continue;
       }
 
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('json')) {
+      const rawText = await response.text();
+      if (!rawText.trim()) {
         continue;
       }
-      return (await response.json()) as T;
+      try {
+        return JSON.parse(rawText) as T;
+      } catch {
+        // Non-JSON response (e.g. SPA fallback HTML when no proxy exists on localhost)
+        continue;
+      }
     } catch (err) {
       if (err instanceof ChessComImportError) throw err;
       lastError = err;
@@ -60,9 +108,14 @@ async function fetchPubApiJson<T>(path: string): Promise<T> {
       true,
     );
   }
-  const detail = lastError instanceof Error ? lastError.message : 'network/CORS error';
+  const detail =
+    lastError instanceof Error
+      ? lastError.name === 'AbortError'
+        ? 'request timed out'
+        : lastError.message
+      : 'network/CORS error';
   throw new ChessComImportError(
-    `Could not reach Chess.com API (${detail}). Paste the game PGN manually or upload a .pgn file.`,
+    `Could not reach Chess.com API (${detail}). Check your internet connection or paste the game PGN manually.`,
     true,
   );
 }
@@ -91,9 +144,11 @@ export async function fetchPlayerArchives(
   username: string,
   forceRefresh = false,
 ): Promise<MonthlyArchiveOption[]> {
-  const cleanUser = username.trim().toLowerCase();
-  if (!cleanUser || !/^[a-z0-9_-]{2,32}$/i.test(cleanUser)) {
-    throw new ChessComImportError('Please enter a valid Chess.com username.');
+  const cleanUser = normalizeChessComUsername(username);
+  if (!cleanUser || !/^[a-z0-9._-]{2,40}$/i.test(cleanUser)) {
+    throw new ChessComImportError(
+      'Please enter a valid Chess.com username (or paste your chess.com/member/... link).',
+    );
   }
 
   if (!forceRefresh) {
@@ -128,7 +183,7 @@ export async function fetchPlayerArchives(
 }
 
 /**
- * Fetches games for a given monthly archive, newest-first. Cached in memory.
+ * Fetches standard chess games with PGN for a given monthly archive, newest-first.
  */
 export async function fetchMonthlyGames(
   archive: MonthlyArchiveOption,
@@ -143,6 +198,27 @@ export async function fetchMonthlyGames(
   const sorted = games.sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
   monthlyGamesCache.set(archive.path, sorted);
   return sorted;
+}
+
+/**
+ * Fetches the newest archive month that actually contains standard chess games
+ * (checks up to `maxLookback` recent months so players whose newest month is empty
+ * or only contains variant games still immediately see their recent games).
+ */
+export async function fetchLatestNonEmptyGames(
+  archives: MonthlyArchiveOption[],
+  forceRefresh = false,
+  maxLookback = 4,
+): Promise<{ archive: MonthlyArchiveOption; games: ChessComGameItem[] } | null> {
+  const limit = Math.min(maxLookback, archives.length);
+  for (let i = 0; i < limit; i++) {
+    const candidate = archives[i];
+    const games = await fetchMonthlyGames(candidate, forceRefresh);
+    if (games.length > 0) {
+      return { archive: candidate, games };
+    }
+  }
+  return archives[0] ? { archive: archives[0], games: [] } : null;
 }
 
 export function clearChessComCache(): void {

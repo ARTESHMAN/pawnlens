@@ -27,28 +27,47 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function proxyChessCom(reqUrl, res) {
+function proxyChessCom(reqUrl, res, redirectsLeft = 4) {
   const apiPath = reqUrl.replace(/^\/api\/chesscom/, '') || '/';
-  const targetUrl = `https://api.chess.com${apiPath}`;
+  const targetUrl = /^https?:\/\//i.test(reqUrl) ? reqUrl : `https://api.chess.com${apiPath}`;
   const proxyReq = https.get(
     targetUrl,
     {
       headers: {
-        'User-Agent': 'PawnLens-Desktop/1.0 (local post-game chess review app)',
+        'User-Agent': 'PawnLens-Desktop/1.2 (local post-game chess review app)',
         Accept: 'application/json, text/plain',
       },
+      timeout: 12000,
     },
     (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 502, {
+      const code = proxyRes.statusCode || 502;
+      if (
+        [301, 302, 303, 307, 308].includes(code) &&
+        proxyRes.headers.location &&
+        redirectsLeft > 0
+      ) {
+        proxyRes.resume();
+        const nextUrl = new URL(proxyRes.headers.location, targetUrl).toString();
+        if (nextUrl.startsWith('https://api.chess.com/')) {
+          proxyChessCom(nextUrl, res, redirectsLeft - 1);
+          return;
+        }
+      }
+      res.writeHead(code, {
         'Content-Type': proxyRes.headers['content-type'] || 'application/json',
         'Access-Control-Allow-Origin': '*',
       });
       proxyRes.pipe(res);
     },
   );
+  proxyReq.on('timeout', () => {
+    proxyReq.destroy(new Error('Upstream request timed out'));
+  });
   proxyReq.on('error', (err) => {
-    res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `Chess.com proxy failed: ${err.message}` }));
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Chess.com proxy failed: ${err.message}` }));
+    }
   });
 }
 

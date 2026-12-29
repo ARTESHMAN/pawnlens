@@ -59,3 +59,17 @@ if (fs.existsSync(iconSrc) && fs.existsSync(resDir)) {
   }
   console.log('Copied build/icon.png into Android density mipmap directories.');
 }
+
+// Ensure AndroidManifest.xml declares INTERNET permission for Chess.com PubAPI & online features
+const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
+if (fs.existsSync(manifestPath)) {
+  let manifest = fs.readFileSync(manifestPath, 'utf8');
+  if (!manifest.includes('android.permission.INTERNET')) {
+    manifest = manifest.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.INTERNET" />\n    <application',
+    );
+    fs.writeFileSync(manifestPath, manifest, 'utf8');
+    console.log('Added INTERNET permission to AndroidManifest.xml.');
+  }
+}
