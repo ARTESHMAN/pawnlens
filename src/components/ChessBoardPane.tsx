@@ -21,8 +21,18 @@ interface ChessBoardPaneProps {
   interactive?: boolean;
   hintSquare?: string | null;
   bestMoveSquares?: { from: string; to: string } | null;
+  showLegalMovesBar?: boolean;
   onMoveAttempt?: (from: string, to: string, promotion?: string) => boolean;
 }
+
+const PIECE_NAMES: Record<string, string> = {
+  p: 'Pawn',
+  n: 'Knight',
+  b: 'Bishop',
+  r: 'Rook',
+  q: 'Queen',
+  k: 'King',
+};
 
 export function ChessBoardPane({
   fen,
@@ -34,6 +44,7 @@ export function ChessBoardPane({
   interactive = false,
   hintSquare = null,
   bestMoveSquares = null,
+  showLegalMovesBar = true,
   onMoveAttempt,
 }: ChessBoardPaneProps) {
   const boardId = useId();
@@ -43,6 +54,11 @@ export function ChessBoardPane({
     to: string;
     color: 'w' | 'b';
   } | null>(null);
+
+  useEffect(() => {
+    setSelectedSquare(null);
+    setPendingPromotion(null);
+  }, [fen]);
 
   useEffect(() => {
     if (!pendingPromotion) return;
@@ -63,18 +79,35 @@ export function ChessBoardPane({
     }
   }, [fen]);
 
+  const isInCheck = useMemo(() => chess.inCheck(), [chess]);
+  const isCheckmate = useMemo(() => chess.isCheckmate(), [chess]);
+
+  const selectedPiece = useMemo(() => {
+    if (!selectedSquare) return null;
+    return chess.get(selectedSquare as Square) ?? null;
+  }, [chess, selectedSquare]);
+
+  const legalMovesForSelected = useMemo(() => {
+    if (!selectedSquare) return [];
+    const piece = chess.get(selectedSquare as Square);
+    if (!piece || piece.color !== chess.turn()) return [];
+    return chess.moves({ square: selectedSquare as Square, verbose: true });
+  }, [chess, selectedSquare]);
+
   const legalTargets = useMemo(() => {
-    if (!interactive || !selectedSquare) return new Map<string, boolean>();
-    const map = new Map<string, boolean>();
-    const moves = chess.moves({ square: selectedSquare as Square, verbose: true });
-    for (const m of moves) {
-      map.set(m.to, Boolean(m.captured));
+    const map = new Map<string, { isCapture: boolean; isCheck: boolean }>();
+    for (const m of legalMovesForSelected) {
+      const prev = map.get(m.to);
+      map.set(m.to, {
+        isCapture: Boolean(prev?.isCapture || m.captured),
+        isCheck: Boolean(prev?.isCheck || m.san.includes('+') || m.san.includes('#')),
+      });
     }
     return map;
-  }, [chess, interactive, selectedSquare]);
+  }, [legalMovesForSelected]);
 
   const checkSquare = useMemo(() => {
-    if (!chess.inCheck()) return null;
+    if (!isInCheck) return null;
     const turn = chess.turn();
     for (const row of chess.board()) {
       for (const sq of row) {
@@ -84,19 +117,13 @@ export function ChessBoardPane({
       }
     }
     return null;
-  }, [chess]);
+  }, [chess, isInCheck]);
 
   const squareStyles = useMemo(() => {
     const styles: Record<string, React.CSSProperties> = {};
     if (lastMove) {
       styles[lastMove.from] = { backgroundColor: 'rgba(246, 246, 105, 0.36)' };
       styles[lastMove.to] = { backgroundColor: 'rgba(246, 246, 105, 0.48)' };
-    }
-    if (checkSquare) {
-      styles[checkSquare] = {
-        background:
-          'radial-gradient(circle, rgba(239,68,68,0.85) 0%, rgba(185,28,28,0.45) 55%, transparent 78%)',
-      };
     }
     if (hintSquare) {
       styles[hintSquare] = {
@@ -119,19 +146,40 @@ export function ChessBoardPane({
     if (selectedSquare) {
       styles[selectedSquare] = {
         ...(styles[selectedSquare] ?? {}),
-        backgroundColor: 'rgba(52, 211, 153, 0.42)',
+        backgroundColor: 'rgba(52, 211, 153, 0.48)',
+        boxShadow: 'inset 0 0 0 3px rgba(16, 185, 129, 0.92)',
       };
     }
-    for (const [sq, isCapture] of legalTargets.entries()) {
+    for (const [sq, info] of legalTargets.entries()) {
       styles[sq] = {
         ...(styles[sq] ?? {}),
-        background: isCapture
-          ? 'radial-gradient(circle, transparent 58%, rgba(15,23,42,0.45) 62%, rgba(15,23,42,0.45) 75%, transparent 78%)'
-          : 'radial-gradient(circle, rgba(15,23,42,0.34) 22%, transparent 25%)',
+        background: info.isCapture
+          ? 'radial-gradient(circle, transparent 54%, rgba(16, 185, 129, 0.85) 58%, rgba(220, 38, 38, 0.78) 73%, transparent 77%)'
+          : 'radial-gradient(circle, rgba(16, 185, 129, 0.72) 22%, rgba(6, 95, 70, 0.45) 26%, transparent 29%)',
+      };
+    }
+    // Always render checked/checkmated king unmistakably in red above all other overlays
+    if (checkSquare) {
+      styles[checkSquare] = {
+        background: isCheckmate
+          ? 'radial-gradient(circle, rgba(220, 38, 38, 0.98) 0%, rgba(185, 28, 28, 0.92) 58%, rgba(127, 29, 29, 0.82) 100%)'
+          : 'radial-gradient(circle, rgba(239, 68, 68, 0.95) 0%, rgba(220, 38, 38, 0.72) 52%, rgba(185, 28, 28, 0.45) 85%, rgba(185, 28, 28, 0.25) 100%)',
+        boxShadow:
+          selectedSquare === checkSquare
+            ? 'inset 0 0 0 4px rgba(254, 202, 202, 0.95), inset 0 0 18px rgba(220, 38, 38, 0.95)'
+            : 'inset 0 0 0 3px rgba(239, 68, 68, 0.98), inset 0 0 16px rgba(153, 27, 27, 0.85)',
       };
     }
     return styles;
-  }, [lastMove, checkSquare, hintSquare, bestMoveSquares, selectedSquare, legalTargets]);
+  }, [
+    lastMove,
+    checkSquare,
+    isCheckmate,
+    hintSquare,
+    bestMoveSquares,
+    selectedSquare,
+    legalTargets,
+  ]);
 
   const rcArrows: Arrow[] = useMemo(
     () =>
@@ -163,8 +211,7 @@ export function ChessBoardPane({
   };
 
   const handleSquareClick = ({ square }: SquareHandlerArgs): void => {
-    if (!interactive) return;
-    if (selectedSquare && legalTargets.has(square)) {
+    if (interactive && selectedSquare && legalTargets.has(square)) {
       tryMove(selectedSquare, square);
       return;
     }
@@ -188,9 +235,34 @@ export function ChessBoardPane({
         children?: React.ReactNode;
       }) => {
         const showBadge = badgeMeta && classificationSquare === square;
+        const isKingInCheckHere = checkSquare === square;
+        const targetInfo = legalTargets.get(square);
         return (
           <div className="relative h-full w-full">
-            {children}
+            {isKingInCheckHere && (
+              <div
+                className="pointer-events-none absolute inset-0 z-0 rounded-[2px] ring-2 ring-inset ring-red-400/90"
+                style={{
+                  background: isCheckmate
+                    ? 'rgba(220, 38, 38, 0.55)'
+                    : 'rgba(239, 68, 68, 0.32)',
+                }}
+              />
+            )}
+            <div className="relative z-10 h-full w-full">{children}</div>
+            {isKingInCheckHere && (
+              <div
+                className="pointer-events-none absolute top-0.5 left-0.5 z-20 rounded bg-red-600/95 px-1 py-[1px] text-[8px] font-black uppercase leading-none tracking-wide text-white shadow"
+                title={isCheckmate ? 'Checkmate!' : 'King is in check'}
+              >
+                {isCheckmate ? '#' : '!'}
+              </div>
+            )}
+            {targetInfo && !targetInfo.isCapture && (
+              <div className="pointer-events-none absolute bottom-0.5 right-0.5 z-20 font-mono text-[8px] font-bold leading-none text-emerald-950/75">
+                {square}
+              </div>
+            )}
             {showBadge && (
               <div
                 className="pointer-events-none absolute top-0.5 right-0.5 z-20 flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full border-2 border-[#0e1116] text-[9px] sm:text-[10px] font-extrabold text-white shadow-lg"
@@ -203,95 +275,180 @@ export function ChessBoardPane({
           </div>
         );
       },
-    [badgeMeta, classificationSquare],
+    [badgeMeta, classificationSquare, checkSquare, isCheckmate, legalTargets],
   );
 
-  return (
-    <div className="relative aspect-square w-full max-w-[600px] overflow-hidden rounded-lg border border-slate-700/80 shadow-2xl shadow-black/40">
-      <Chessboard
-        options={{
-          id: boardId,
-          position: fen,
-          boardOrientation: flipped ? 'black' : 'white',
-          allowDragging: interactive,
-          allowDrawingArrows: true,
-          arrows: rcArrows,
-          clearArrowsOnPositionChange: true,
-          animationDurationInMs: 180,
-          squareStyles,
-          darkSquareStyle: { backgroundColor: '#739552' },
-          lightSquareStyle: { backgroundColor: '#ebecd0' },
-          dropSquareStyle: { boxShadow: 'inset 0 0 0 3px rgba(52, 211, 153, 0.8)' },
-          arrowOptions: {
-            ...defaultArrowOptions,
-            colors: {
-              ...defaultArrowOptions.colors,
-              default: '#22c55e',
-              shift: '#f59e0b',
-              ctrl: '#ef4444',
-            },
-            color: '#22c55e',
-            secondaryColor: '#f59e0b',
-            tertiaryColor: '#ef4444',
-            arrowLengthReducerDenominator: 8,
-            sameTargetArrowLengthReducerDenominator: 4,
-            arrowWidthDenominator: 5.5,
-            activeArrowWidthMultiplier: 1,
-            opacity: 0.85,
-            activeOpacity: 0.92,
-          },
-          onPieceDrop: handleDrop,
-          onSquareClick: handleSquareClick,
-          squareRenderer,
-        }}
-      />
+  const uniqueMovesForBar = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<{ san: string; from: string; to: string; promotion?: string; isCapture: boolean; isCheck: boolean }> = [];
+    for (const m of legalMovesForSelected) {
+      // Collapse promotion variants into one clickable chip per destination if many? Keep exact SAN so user sees all.
+      if (seen.has(m.san)) continue;
+      seen.add(m.san);
+      out.push({
+        san: m.san,
+        from: m.from,
+        to: m.to,
+        promotion: m.promotion,
+        isCapture: Boolean(m.captured),
+        isCheck: m.san.includes('+') || m.san.includes('#'),
+      });
+    }
+    return out;
+  }, [legalMovesForSelected]);
 
-      {/* Promotion Picker Overlay */}
-      {pendingPromotion && (
-        <div
-          className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Choose promotion piece"
-        >
-          <div className="rounded-xl border border-slate-600 bg-[#161b24] p-4 shadow-2xl">
-            <div className="mb-2 text-center text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Promote pawn to
+  return (
+    <div className="flex w-full max-w-[600px] flex-col gap-1.5">
+      <div
+        className={`relative aspect-square w-full overflow-hidden rounded-lg border shadow-2xl shadow-black/40 ${
+          checkSquare
+            ? 'border-red-500/90 ring-2 ring-red-500/50'
+            : 'border-slate-700/80'
+        }`}
+      >
+        <Chessboard
+          options={{
+            id: boardId,
+            position: fen,
+            boardOrientation: flipped ? 'black' : 'white',
+            allowDragging: interactive,
+            allowDrawingArrows: true,
+            arrows: rcArrows,
+            clearArrowsOnPositionChange: true,
+            animationDurationInMs: 180,
+            squareStyles,
+            darkSquareStyle: { backgroundColor: '#739552' },
+            lightSquareStyle: { backgroundColor: '#ebecd0' },
+            dropSquareStyle: { boxShadow: 'inset 0 0 0 3px rgba(52, 211, 153, 0.8)' },
+            arrowOptions: {
+              ...defaultArrowOptions,
+              colors: {
+                ...defaultArrowOptions.colors,
+                default: '#22c55e',
+                shift: '#f59e0b',
+                ctrl: '#ef4444',
+              },
+              color: '#22c55e',
+              secondaryColor: '#f59e0b',
+              tertiaryColor: '#ef4444',
+              arrowLengthReducerDenominator: 8,
+              sameTargetArrowLengthReducerDenominator: 4,
+              arrowWidthDenominator: 5.5,
+              activeArrowWidthMultiplier: 1,
+              opacity: 0.85,
+              activeOpacity: 0.92,
+            },
+            onPieceDrop: handleDrop,
+            onSquareClick: handleSquareClick,
+            squareRenderer,
+          }}
+        />
+
+        {/* Promotion Picker Overlay */}
+        {pendingPromotion && (
+          <div
+            className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Choose promotion piece"
+          >
+            <div className="rounded-xl border border-slate-600 bg-[#161b24] p-4 shadow-2xl">
+              <div className="mb-2 text-center text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Promote pawn to
+              </div>
+              <div className="flex gap-2">
+                {(
+                  [
+                    { code: 'q', label: 'Queen', glyph: pendingPromotion.color === 'w' ? '♕' : '♛' },
+                    { code: 'r', label: 'Rook', glyph: pendingPromotion.color === 'w' ? '♖' : '♜' },
+                    { code: 'b', label: 'Bishop', glyph: pendingPromotion.color === 'w' ? '♗' : '♝' },
+                    { code: 'n', label: 'Knight', glyph: pendingPromotion.color === 'w' ? '♘' : '♞' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.code}
+                    type="button"
+                    onClick={() => {
+                      const { from, to } = pendingPromotion;
+                      setPendingPromotion(null);
+                      onMoveAttempt?.(from, to, p.code);
+                    }}
+                    className="flex h-14 w-14 flex-col items-center justify-center rounded-lg border border-slate-600 bg-slate-800 text-2xl transition hover:border-emerald-400 hover:bg-slate-700"
+                    title={p.label}
+                    aria-label={`Promote to ${p.label}`}
+                  >
+                    <span>{p.glyph}</span>
+                    <span className="text-[10px] font-medium text-slate-300">{p.label}</span>
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingPromotion(null)}
+                className="mt-2.5 w-full rounded-lg border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
+              >
+                Cancel (Esc)
+              </button>
             </div>
-            <div className="flex gap-2">
-              {(
-                [
-                  { code: 'q', label: 'Queen', glyph: pendingPromotion.color === 'w' ? '♕' : '♛' },
-                  { code: 'r', label: 'Rook', glyph: pendingPromotion.color === 'w' ? '♖' : '♜' },
-                  { code: 'b', label: 'Bishop', glyph: pendingPromotion.color === 'w' ? '♗' : '♝' },
-                  { code: 'n', label: 'Knight', glyph: pendingPromotion.color === 'w' ? '♘' : '♞' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.code}
-                  type="button"
-                  onClick={() => {
-                    const { from, to } = pendingPromotion;
-                    setPendingPromotion(null);
-                    onMoveAttempt?.(from, to, p.code);
-                  }}
-                  className="flex h-14 w-14 flex-col items-center justify-center rounded-lg border border-slate-600 bg-slate-800 text-2xl transition hover:border-emerald-400 hover:bg-slate-700"
-                  title={p.label}
-                  aria-label={`Promote to ${p.label}`}
-                >
-                  <span>{p.glyph}</span>
-                  <span className="text-[10px] font-medium text-slate-300">{p.label}</span>
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => setPendingPromotion(null)}
-              className="mt-2.5 w-full rounded-lg border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
-            >
-              Cancel (Esc)
-            </button>
           </div>
+        )}
+      </div>
+
+      {/* Check status & Selected Piece Legal Moves Bar */}
+      {showLegalMovesBar && (checkSquare || (selectedSquare && selectedPiece)) && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-[#12161f] px-2.5 py-1.5 text-[11px]"
+          aria-live="polite"
+        >
+          {checkSquare && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-black uppercase tracking-wider text-white ${
+                isCheckmate ? 'bg-red-700' : 'bg-red-600 animate-pulse'
+              }`}
+            >
+              {isCheckmate
+                ? `Checkmate! (${checkSquare})`
+                : `Check! (${chess.turn() === 'w' ? 'White' : 'Black'} King on ${checkSquare})`}
+            </span>
+          )}
+          {selectedSquare && selectedPiece && (
+            <>
+              <span className="font-semibold text-emerald-300">
+                {PIECE_NAMES[selectedPiece.type]} on {selectedSquare}
+                <span className="ml-1 font-mono text-[10px] text-slate-400">
+                  ({uniqueMovesForBar.length} legal {uniqueMovesForBar.length === 1 ? 'move' : 'moves'}):
+                </span>
+              </span>
+              {uniqueMovesForBar.length === 0 ? (
+                <span className="text-slate-500">No legal moves</span>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1">
+                  {uniqueMovesForBar.map((m) => (
+                    <button
+                      key={m.san}
+                      type="button"
+                      disabled={!interactive || !onMoveAttempt}
+                      onClick={() => {
+                        if (!interactive || !onMoveAttempt) return;
+                        setSelectedSquare(null);
+                        onMoveAttempt(m.from, m.to, m.promotion);
+                      }}
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                        m.isCheck
+                          ? 'bg-red-500/20 text-red-200 ring-1 ring-red-500/40 hover:bg-red-500/35'
+                          : m.isCapture
+                            ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/40 hover:bg-amber-500/35'
+                            : 'bg-slate-800 text-emerald-200 hover:bg-emerald-600/30'
+                      } disabled:cursor-default disabled:opacity-80`}
+                      title={interactive ? `Play ${m.san}` : m.san}
+                    >
+                      {m.san}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

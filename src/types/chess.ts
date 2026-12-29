@@ -290,13 +290,36 @@ export interface ChessComGameItem {
 export type AppMode = 'review' | 'free' | 'retry' | 'puzzles' | 'bot' | 'analytics' | 'online';
 export type RightTab = 'review' | 'coach' | 'import';
 
+export type PuzzleDifficulty = 'beginner' | 'intermediate' | 'advanced' | 'expert';
+export type PuzzleLengthFilter =
+  | 'all'
+  | 'mate1'
+  | 'mate2'
+  | 'mate3'
+  | 'mate4+'
+  | 'oneMove'
+  | 'multiMove';
+
 export interface PuzzleItem {
   id: string;
   fen: string;
+  /** First player move in UCI (kept for backwards compatibility) */
   bestMove: string;
+  /** Complete UCI solution sequence starting from `fen`: [player1, opp1, player2, opp2, ...] */
+  moves?: string[];
+  /** Optional alternative winning branches (each is a full UCI move sequence from `fen`) */
+  altLines?: string[][];
   turn: Side;
   rating: number;
+  ratingDeviation?: number;
+  popularity?: number;
+  nbPlays?: number;
   themes: string[];
+  gameUrl?: string;
+  openingTags?: string[];
+  source?: 'builtin' | 'sample' | 'lichess-import';
+  /** True for legacy sample puzzles that only contain the first move of a multi-move line */
+  isPartialSequence?: boolean;
 }
 
 export interface AciMoveSuggestion {

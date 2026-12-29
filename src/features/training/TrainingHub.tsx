@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   BookOpen,
   Calendar,
   CheckCircle2,
   Crown,
+  Eye,
+  HelpCircle,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Target,
+  Undo2,
   XCircle,
 } from 'lucide-react';
 import type { CachedGameAnalysis, PuzzleItem } from '../../types/chess';
@@ -31,6 +35,28 @@ import {
   OPENING_DRILLS,
   buildOpeningDrillFen,
 } from '../../training/drills';
+import { BUILTIN_PUZZLES } from '../../training/builtinPuzzles';
+import {
+  applyOpponentResponse,
+  buildSolutionReview,
+  createPuzzleSession,
+  getPuzzleDifficultyLabel,
+  getPuzzleLengthLabel,
+  getRemainingPlayerMoves,
+  isPartialSamplePuzzle,
+  requestPuzzleHint,
+  resetPuzzleSession,
+  revealPuzzleSolution,
+  submitPlayerMove,
+  undoPuzzleMove,
+  validatePuzzle,
+  type PuzzleSessionState,
+} from '../../training/puzzleEngine';
+import {
+  loadImportedPuzzles,
+  readDailyChallengeRecord,
+  writeDailyChallengeRecord,
+} from '../../training/puzzleStore';
 
 interface TrainingHubProps {
   soundEnabled: boolean;
@@ -57,12 +83,24 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
   const [endgameSolved, setEndgameSolved] = useState(false);
   const [endgameHint, setEndgameHint] = useState(false);
 
-  // Daily challenge state
+  // Daily challenge state (full multi-move engine + persistent daily progress)
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [dailyPuzzles, setDailyPuzzles] = useState<PuzzleItem[]>([]);
   const [dailyIdx, setDailyIdx] = useState(0);
-  const [dailySolvedIds, setDailySolvedIds] = useState<Set<string>>(() => new Set());
-  const [dailyMsg, setDailyMsg] = useState('');
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const [dailySolvedIds, setDailySolvedIds] = useState<Set<string>>(
+    () => new Set(readDailyChallengeRecord(new Date().toISOString().slice(0, 10)).solvedIds),
+  );
+  const [dailySession, setDailySession] = useState<PuzzleSessionState | null>(null);
+  const dailyTimerRef = useRef<number | null>(null);
+
+  const clearDailyTimer = useCallback(() => {
+    if (dailyTimerRef.current !== null) {
+      window.clearTimeout(dailyTimerRef.current);
+      dailyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearDailyTimer(), [clearDailyTimer]);
 
   const loadSrs = useCallback(async () => {
     const rows = await dbGetAll<TrainingItemRecord>(STORES.trainingItems);
@@ -75,10 +113,41 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
   }, [loadSrs]);
 
   useEffect(() => {
-    fetch('/puzzles/puzzles_sample.json')
-      .then((r) => r.json() as Promise<PuzzleItem[]>)
-      .then((all) => setDailyPuzzles(selectDailyPuzzles(all, todayStr, 3)))
-      .catch(() => {});
+    let cancelled = false;
+    Promise.all([
+      fetch('/puzzles/puzzles_sample.json')
+        .then((r) => r.json() as Promise<PuzzleItem[]>)
+        .catch(() => [] as PuzzleItem[]),
+      loadImportedPuzzles().catch(() => [] as PuzzleItem[]),
+    ]).then(([samples, imported]) => {
+      if (cancelled) return;
+      const pool: PuzzleItem[] = [...imported, ...BUILTIN_PUZZLES];
+      for (const p of samples) {
+        if (isPartialSamplePuzzle(p)) continue;
+        const check = validatePuzzle({ ...p, source: 'sample' });
+        if (check.valid) {
+          pool.push({
+            ...p,
+            moves: check.sanitizedMoves,
+            bestMove: check.sanitizedMoves[0],
+            source: 'sample',
+          });
+        }
+      }
+      // Prioritize multi-move puzzles by guaranteeing at least 2 from BUILTIN/imported when available
+      const multiPool = pool.filter((p) => (p.moves?.length ?? 1) >= 3);
+      const selected =
+        multiPool.length >= 2
+          ? [
+              ...selectDailyPuzzles(multiPool, todayStr, 2),
+              ...selectDailyPuzzles(pool.filter((p) => !multiPool.includes(p)), todayStr, 1),
+            ].slice(0, 3)
+          : selectDailyPuzzles(pool, todayStr, 3);
+      setDailyPuzzles(selected);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [todayStr]);
 
   const enrollCurrentGameMistakes = async () => {
@@ -199,27 +268,54 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
     }
   };
 
-  // Daily challenge handlers
+  // Daily challenge handlers (full multi-move support)
   const activeDaily = dailyPuzzles[dailyIdx] ?? null;
+
+  useEffect(() => {
+    clearDailyTimer();
+    if (activeDaily) {
+      setDailySession(createPuzzleSession(activeDaily));
+    } else {
+      setDailySession(null);
+    }
+  }, [activeDaily?.id, clearDailyTimer]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleDailyMove = (from: string, to: string, promotion?: string): boolean => {
-    if (!activeDaily) return false;
-    const board = new Chess(activeDaily.fen);
-    try {
-      const mv = board.move({ from, to, promotion });
-      if (!mv) return false;
-      const uci = `${mv.from}${mv.to}${mv.promotion ?? ''}`;
-      if (uci === activeDaily.bestMove.toLowerCase()) {
-        playChessSound('correct', soundEnabled);
-        setDailySolvedIds((prev) => new Set(prev).add(activeDaily.id));
-        setDailyMsg(`Daily puzzle solved with ${mv.san}!`);
-        return true;
-      }
+    if (!activeDaily || !dailySession || dailySession.status !== 'playing') return false;
+    const outcome = submitPlayerMove(dailySession, from, to, promotion);
+    if (outcome.result === 'illegal' || outcome.result === 'ignored') return false;
+
+    if (outcome.result === 'wrong') {
       playChessSound('wrong', soundEnabled);
-      setDailyMsg(`${mv.san} isn't correct — keep looking!`);
-      return false;
-    } catch {
+      setDailySession(outcome.state);
       return false;
     }
+
+    if (outcome.result === 'solved') {
+      playChessSound(outcome.move.isCheckmate ? 'end' : 'correct', soundEnabled);
+      setDailySession(outcome.state);
+      setDailySolvedIds((prev) => {
+        const next = new Set(prev).add(activeDaily.id);
+        writeDailyChallengeRecord({ date: todayStr, solvedIds: Array.from(next) });
+        return next;
+      });
+      return true;
+    }
+
+    if (outcome.result !== 'correct_continue') return false;
+    playChessSound(soundForSan(outcome.move.san, outcome.move.captured), soundEnabled);
+    setDailySession(outcome.state);
+    clearDailyTimer();
+    dailyTimerRef.current = window.setTimeout(() => {
+      dailyTimerRef.current = null;
+      setDailySession((curr) => {
+        if (!curr || curr.status !== 'awaiting_opponent') return curr;
+        const { state: afterOpp, move: oppMv } = applyOpponentResponse(curr);
+        if (oppMv) playChessSound(soundForSan(oppMv.san, oppMv.captured), soundEnabled);
+        return afterOpp;
+      });
+    }, 420);
+    return true;
   };
 
   return (
@@ -481,24 +577,54 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
       {tab === 'daily' && (
         <main className="mx-auto grid w-full max-w-[1360px] flex-1 grid-cols-1 gap-5 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_420px]">
           <section className="flex flex-col items-center gap-2.5">
-            {activeDaily && (
-              <ChessBoardPane
-                fen={activeDaily.fen}
-                flipped={activeDaily.turn === 'b'}
-                interactive={!dailySolvedIds.has(activeDaily.id)}
-                arrows={
-                  dailySolvedIds.has(activeDaily.id)
-                    ? [
-                        {
-                          from: activeDaily.bestMove.slice(0, 2),
-                          to: activeDaily.bestMove.slice(2, 4),
-                          color: '#22c55e',
-                        },
-                      ]
-                    : []
-                }
-                onMoveAttempt={handleDailyMove}
-              />
+            {activeDaily && dailySession && (
+              <>
+                <div className="flex w-full max-w-[600px] items-center justify-between px-1">
+                  <span className="text-sm font-bold text-slate-100">
+                    {dailySession.status === 'solved'
+                      ? 'Solved!'
+                      : dailySession.status === 'awaiting_opponent'
+                        ? 'Opponent responding...'
+                        : `${activeDaily.turn === 'w' ? 'White' : 'Black'} to move`}
+                  </span>
+                  <span className="rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-indigo-200">
+                    {getPuzzleLengthLabel(activeDaily)}
+                    {dailySession.totalPlayerMoves > 1 && dailySession.status !== 'solved'
+                      ? ` • ${getRemainingPlayerMoves(dailySession)} left`
+                      : ''}
+                  </span>
+                </div>
+                <ChessBoardPane
+                  fen={dailySession.currentFen}
+                  flipped={activeDaily.turn === 'b'}
+                  lastMove={dailySession.lastMove}
+                  interactive={dailySession.status === 'playing'}
+                  hintSquare={
+                    dailySession.hintLevel >= 1
+                      ? (dailySession.activeLineCandidates[0]?.[dailySession.stepIndex] ?? '').slice(0, 2) || null
+                      : null
+                  }
+                  arrows={
+                    dailySession.hintLevel === 2
+                      ? (() => {
+                          const u = dailySession.activeLineCandidates[0]?.[dailySession.stepIndex] ?? '';
+                          return u.length >= 4
+                            ? [{ from: u.slice(0, 2), to: u.slice(2, 4), color: '#38bdf8' }]
+                            : [];
+                        })()
+                      : dailySession.status === 'solved' && dailySession.lastMove
+                        ? [
+                            {
+                              from: dailySession.lastMove.from,
+                              to: dailySession.lastMove.to,
+                              color: '#22c55e',
+                            },
+                          ]
+                        : []
+                  }
+                  onMoveAttempt={handleDailyMove}
+                />
+              </>
             )}
           </section>
           <aside className="space-y-3">
@@ -512,10 +638,7 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => {
-                      setDailyIdx(idx);
-                      setDailyMsg('');
-                    }}
+                    onClick={() => setDailyIdx(idx)}
                     className={`flex-1 rounded-lg py-1.5 text-xs font-bold transition ${
                       dailySolvedIds.has(p.id)
                         ? 'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/40'
@@ -528,7 +651,103 @@ export function TrainingHub({ soundEnabled, currentAnalysis }: TrainingHubProps)
                   </button>
                 ))}
               </div>
-              {dailyMsg && <p className="text-xs text-emerald-300 font-semibold">{dailyMsg}</p>}
+              {activeDaily && dailySession && (
+                <div className="space-y-2.5 border-t border-slate-800 pt-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                      {getPuzzleDifficultyLabel(activeDaily.rating)}
+                    </span>
+                    {activeDaily.themes.slice(0, 5).map((th) => (
+                      <span
+                        key={th}
+                        className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300"
+                      >
+                        {th}
+                      </span>
+                    ))}
+                  </div>
+                  {dailySession.playedMoves.length > 0 && (
+                    <div className="flex flex-wrap gap-1 rounded-lg bg-[#0c0f15] px-2 py-1.5">
+                      {dailySession.playedMoves.map((m, i) => (
+                        <span
+                          key={`${m.uci}-${i}`}
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            i % 2 === 0
+                              ? 'bg-emerald-500/20 text-emerald-200'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {i % 2 === 0 ? `${Math.floor(i / 2) + 1}. ` : ''}
+                          {m.san}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {dailySession.feedback.message && (
+                    <div
+                      className={`rounded-lg border p-2 text-xs ${
+                        dailySession.feedback.kind === 'correct' || dailySession.feedback.kind === 'alternative'
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                          : dailySession.feedback.kind === 'wrong'
+                            ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                            : 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                      }`}
+                    >
+                      {dailySession.feedback.message}
+                    </div>
+                  )}
+                  {dailySession.status === 'revealed' && (
+                    <div className="rounded-lg bg-[#0c0f15] p-2 font-mono text-[11px] text-amber-200">
+                      {buildSolutionReview(activeDaily).map((s) => s.label).join(' ')}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={dailySession.status !== 'playing'}
+                      onClick={() => setDailySession(requestPuzzleHint(dailySession).state)}
+                      className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5 text-sky-400" />
+                      Hint
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dailySession.playedMoves.length === 0 || dailySession.status === 'revealed'}
+                      onClick={() => {
+                        clearDailyTimer();
+                        setDailySession(undoPuzzleMove(dailySession));
+                      }}
+                      className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      <Undo2 className="h-3.5 w-3.5 text-emerald-400" />
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearDailyTimer();
+                        setDailySession(resetPuzzleSession(activeDaily));
+                      }}
+                      className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearDailyTimer();
+                        setDailySession(revealPuzzleSolution(dailySession));
+                      }}
+                      className="flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Solution
+                    </button>
+                  </div>
+                </div>
+              )}
               <p className="text-xs text-slate-400">
                 Complete all 3 deterministic puzzles for today ({dailySolvedIds.size} /{' '}
                 {dailyPuzzles.length} solved).

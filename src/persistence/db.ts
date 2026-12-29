@@ -1,7 +1,7 @@
 import type { CachedGameAnalysis, Side } from '../types/chess';
 
 const DB_NAME = 'pawnlens-analysis-cache';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 export const STORES = {
   analyses: 'analyses',
@@ -10,6 +10,8 @@ export const STORES = {
   trainingItems: 'trainingItems',
   onlineHistory: 'onlineHistory',
   settings: 'settings',
+  puzzles: 'puzzles',
+  puzzleProgress: 'puzzleProgress',
 } as const;
 
 export interface AnalysisMetaRecord {
@@ -81,6 +83,21 @@ export interface OnlineGameHistoryRecord {
   endedAt: number;
 }
 
+export interface PuzzleProgressRecord {
+  puzzleId: string;
+  completed: boolean;
+  revealed: boolean;
+  attempts: number;
+  mistakes: number;
+  hintsUsed: number;
+  bestTimeMs?: number;
+  lastTimeMs: number;
+  bestAccuracy: number;
+  lastAccuracy: number;
+  completedAt?: number;
+  updatedAt: number;
+}
+
 export interface SettingsRecord<T = unknown> {
   key: string;
   value: T;
@@ -94,6 +111,8 @@ const memoryStores: Record<string, Map<string, unknown>> = {
   trainingItems: new Map(),
   onlineHistory: new Map(),
   settings: new Map(),
+  puzzles: new Map(),
+  puzzleProgress: new Map(),
 };
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -128,6 +147,15 @@ function openDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORES.settings)) {
           db.createObjectStore(STORES.settings, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORES.puzzles)) {
+          const pStore = db.createObjectStore(STORES.puzzles, { keyPath: 'id' });
+          pStore.createIndex('byRating', 'rating', { unique: false });
+          pStore.createIndex('bySource', 'source', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORES.puzzleProgress)) {
+          const progStore = db.createObjectStore(STORES.puzzleProgress, { keyPath: 'puzzleId' });
+          progStore.createIndex('byCompleted', 'completed', { unique: false });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -202,6 +230,51 @@ export async function dbGetAll<T>(storeName: keyof typeof STORES): Promise<T[]> 
       req.onerror = () => resolve(Array.from(memoryStores[storeName].values()) as T[]);
     } catch {
       resolve(Array.from(memoryStores[storeName].values()) as T[]);
+    }
+  });
+}
+
+export async function dbPutMany<T extends Record<string, unknown>>(
+  storeName: keyof typeof STORES,
+  values: T[],
+  keyField: keyof T,
+): Promise<void> {
+  if (values.length === 0) return;
+  for (const value of values) {
+    memoryStores[storeName].set(String(value[keyField]), value);
+  }
+
+  const db = await openDb();
+  if (!db) return;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      for (const value of values) {
+        store.put(value);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function dbClear(storeName: keyof typeof STORES): Promise<void> {
+  memoryStores[storeName].clear();
+  const db = await openDb();
+  if (!db) return;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
     }
   });
 }
