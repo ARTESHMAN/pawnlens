@@ -1,7 +1,12 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
 import { Chessboard, defaultArrowOptions } from 'react-chessboard';
-import type { Arrow, PieceDropHandlerArgs, SquareHandlerArgs } from 'react-chessboard';
+import type {
+  Arrow,
+  PieceDropHandlerArgs,
+  PieceHandlerArgs,
+  SquareHandlerArgs,
+} from 'react-chessboard';
 import { Palette } from 'lucide-react';
 import type { MoveClassification } from '../types/chess';
 import { CLASSIFICATION_META } from '../types/chess';
@@ -147,71 +152,6 @@ export function ChessBoardPane({
     return null;
   }, [chess, isInCheck]);
 
-  const squareStyles = useMemo(() => {
-    const styles: Record<string, React.CSSProperties> = {};
-    // Chess.com classic yellow last-move highlight
-    if (lastMove) {
-      styles[lastMove.from] = { backgroundColor: 'rgba(255, 255, 51, 0.38)' };
-      styles[lastMove.to] = { backgroundColor: 'rgba(255, 255, 51, 0.50)' };
-    }
-    if (hintSquare) {
-      styles[hintSquare] = {
-        boxShadow: 'inset 0 0 0 4px rgba(56, 189, 248, 0.9)',
-        backgroundColor: 'rgba(56, 189, 248, 0.28)',
-      };
-    }
-    if (bestMoveSquares) {
-      styles[bestMoveSquares.from] = {
-        ...(styles[bestMoveSquares.from] ?? {}),
-        boxShadow: 'inset 0 0 0 3px rgba(34, 197, 94, 0.9)',
-        backgroundColor: 'rgba(34, 197, 94, 0.28)',
-      };
-      styles[bestMoveSquares.to] = {
-        ...(styles[bestMoveSquares.to] ?? {}),
-        boxShadow: 'inset 0 0 0 3px rgba(34, 197, 94, 0.95)',
-        backgroundColor: 'rgba(34, 197, 94, 0.36)',
-      };
-    }
-    // Chess.com classic selected piece: solid warm yellow highlight
-    if (selectedSquare) {
-      styles[selectedSquare] = {
-        ...(styles[selectedSquare] ?? {}),
-        backgroundColor: 'rgba(255, 255, 51, 0.55)',
-        boxShadow: 'none',
-      };
-    }
-    // Chess.com classic legal move indicators: clean translucent dot & hollow capture ring
-    for (const [sq, info] of legalTargets.entries()) {
-      styles[sq] = {
-        ...(styles[sq] ?? {}),
-        background: info.isCapture
-          ? 'radial-gradient(circle, transparent 68%, rgba(0, 0, 0, 0.18) 70%, rgba(0, 0, 0, 0.18) 92%, transparent 94%)'
-          : 'radial-gradient(circle, rgba(0, 0, 0, 0.16) 24%, transparent 26%)',
-      };
-    }
-    // Always render checked/checkmated king unmistakably in red above all other overlays
-    if (checkSquare) {
-      styles[checkSquare] = {
-        background: isCheckmate
-          ? 'radial-gradient(circle, rgba(220, 38, 38, 0.98) 0%, rgba(185, 28, 28, 0.92) 58%, rgba(127, 29, 29, 0.82) 100%)'
-          : 'radial-gradient(circle, rgba(239, 68, 68, 0.95) 0%, rgba(220, 38, 38, 0.72) 52%, rgba(185, 28, 28, 0.45) 85%, rgba(185, 28, 28, 0.25) 100%)',
-        boxShadow:
-          selectedSquare === checkSquare
-            ? 'inset 0 0 0 4px rgba(254, 202, 202, 0.95), inset 0 0 18px rgba(220, 38, 38, 0.95)'
-            : 'inset 0 0 0 3px rgba(239, 68, 68, 0.98), inset 0 0 16px rgba(153, 27, 27, 0.85)',
-      };
-    }
-    return styles;
-  }, [
-    lastMove,
-    checkSquare,
-    isCheckmate,
-    hintSquare,
-    bestMoveSquares,
-    selectedSquare,
-    legalTargets,
-  ]);
-
   const rcArrows: Arrow[] = useMemo(
     () =>
       arrows.map((a) => ({
@@ -237,8 +177,21 @@ export function ChessBoardPane({
   };
 
   const handleDrop = ({ sourceSquare, targetSquare }: PieceDropHandlerArgs): boolean => {
+    setSelectedSquare(null);
     if (!targetSquare || sourceSquare === targetSquare) return false;
     return tryMove(sourceSquare, targetSquare);
+  };
+
+  const handlePieceDrag = ({ square }: PieceHandlerArgs): void => {
+    if (!interactive || !square) return;
+    const piece = chess.get(square as Square);
+    if (piece && piece.color === chess.turn()) {
+      setSelectedSquare(square);
+    }
+  };
+
+  const handlePieceDragCancel = (): void => {
+    setSelectedSquare(null);
   };
 
   const handleSquareClick = ({ square }: SquareHandlerArgs): void => {
@@ -267,22 +220,93 @@ export function ChessBoardPane({
       }) => {
         const showBadge = badgeMeta && classificationSquare === square;
         const isKingInCheckHere = checkSquare === square;
+        const targetInfo = legalTargets.get(square);
+        const isLastMoveHere = Boolean(
+          lastMove && (lastMove.from === square || lastMove.to === square),
+        );
+        const isSelectedHere = selectedSquare === square;
+        const isHintHere = hintSquare === square;
+        const isBestHere = Boolean(
+          bestMoveSquares && (bestMoveSquares.from === square || bestMoveSquares.to === square),
+        );
+
         return (
           <div className="relative h-full w-full">
-            {isKingInCheckHere && (
+            {/* Explicit Chess.com-style background tints (guaranteed above react-chessboard square color) */}
+            {isLastMoveHere && !isKingInCheckHere && !isSelectedHere && (
               <div
-                className="pointer-events-none absolute inset-0 z-0 rounded-[2px] ring-2 ring-inset ring-red-400/90"
+                className="pointer-events-none absolute inset-0 z-0"
                 style={{
-                  background: isCheckmate
-                    ? 'rgba(220, 38, 38, 0.55)'
-                    : 'rgba(239, 68, 68, 0.32)',
+                  backgroundColor:
+                    lastMove?.to === square
+                      ? 'rgba(255, 255, 51, 0.48)'
+                      : 'rgba(255, 255, 51, 0.34)',
                 }}
               />
             )}
-            <div className="relative z-10 h-full w-full">{children}</div>
+            {isHintHere && !isKingInCheckHere && (
+              <div
+                className="pointer-events-none absolute inset-0 z-0"
+                style={{
+                  backgroundColor: 'rgba(56, 189, 248, 0.28)',
+                  boxShadow: 'inset 0 0 0 4px rgba(56, 189, 248, 0.9)',
+                }}
+              />
+            )}
+            {isBestHere && !isKingInCheckHere && (
+              <div
+                className="pointer-events-none absolute inset-0 z-0"
+                style={{
+                  backgroundColor: 'rgba(34, 197, 94, 0.30)',
+                  boxShadow: 'inset 0 0 0 3px rgba(34, 197, 94, 0.92)',
+                }}
+              />
+            )}
+            {isSelectedHere && !isKingInCheckHere && (
+              <div
+                className="pointer-events-none absolute inset-0 z-0"
+                style={{ backgroundColor: 'rgba(255, 255, 51, 0.56)' }}
+              />
+            )}
             {isKingInCheckHere && (
               <div
-                className="pointer-events-none absolute top-0.5 left-0.5 z-20 rounded bg-red-600/95 px-1 py-[1px] text-[8px] font-black uppercase leading-none tracking-wide text-white shadow"
+                className="pointer-events-none absolute inset-0 z-0"
+                style={{
+                  background: isCheckmate
+                    ? 'radial-gradient(circle, rgba(220, 38, 38, 0.96) 0%, rgba(185, 28, 28, 0.90) 60%, rgba(127, 29, 29, 0.78) 100%)'
+                    : 'radial-gradient(circle, rgba(239, 68, 68, 0.94) 0%, rgba(220, 38, 38, 0.72) 55%, rgba(185, 28, 28, 0.38) 88%, rgba(185, 28, 28, 0.18) 100%)',
+                  boxShadow:
+                    isSelectedHere
+                      ? 'inset 0 0 0 4px rgba(254, 202, 202, 0.95), inset 0 0 18px rgba(220, 38, 38, 0.95)'
+                      : 'inset 0 0 0 3px rgba(239, 68, 68, 0.98)',
+                }}
+              />
+            )}
+
+            {/* Piece & notation children */}
+            <div className="relative z-10 h-full w-full">{children}</div>
+
+            {/* Chess.com-style legal move dot (quiet) & hollow capture ring */}
+            {targetInfo && !targetInfo.isCapture && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                <span
+                  className="h-[32%] w-[32%] rounded-full"
+                  style={{ backgroundColor: 'rgba(0, 0, 0, 0.16)' }}
+                />
+              </div>
+            )}
+            {targetInfo && targetInfo.isCapture && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                <span
+                  className="h-[88%] w-[88%] rounded-full border-[5px] sm:border-[6px]"
+                  style={{ borderColor: 'rgba(0, 0, 0, 0.16)' }}
+                />
+              </div>
+            )}
+
+            {isKingInCheckHere && (
+              <div
+                className="pointer-events-none absolute top-0.5 left-0.5 z-30 rounded bg-red-600/95 px-1 py-[1px] text-[8px] font-black uppercase leading-none tracking-wide text-white shadow"
                 title={isCheckmate ? 'Checkmate!' : 'King is in check'}
               >
                 {isCheckmate ? '#' : '!'}
@@ -290,7 +314,7 @@ export function ChessBoardPane({
             )}
             {showBadge && (
               <div
-                className="pointer-events-none absolute top-0.5 right-0.5 z-20 flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full border-2 border-[#0e1116] text-[9px] sm:text-[10px] font-extrabold text-white shadow-lg"
+                className="pointer-events-none absolute top-0.5 right-0.5 z-30 flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full border-2 border-[#0e1116] text-[9px] sm:text-[10px] font-extrabold text-white shadow-lg"
                 style={{ backgroundColor: badgeMeta.color }}
                 title={badgeMeta.label}
               >
@@ -300,7 +324,17 @@ export function ChessBoardPane({
           </div>
         );
       },
-    [badgeMeta, classificationSquare, checkSquare, isCheckmate],
+    [
+      badgeMeta,
+      classificationSquare,
+      checkSquare,
+      isCheckmate,
+      legalTargets,
+      lastMove,
+      selectedSquare,
+      hintSquare,
+      bestMoveSquares,
+    ],
   );
 
   const uniqueMovesForBar = useMemo(() => {
@@ -341,7 +375,6 @@ export function ChessBoardPane({
             arrows: rcArrows,
             clearArrowsOnPositionChange: true,
             animationDurationInMs: boardSettings.animations ? 180 : 0,
-            squareStyles,
             darkSquareStyle: { backgroundColor: activeTheme.dark },
             lightSquareStyle: { backgroundColor: activeTheme.light },
             dropSquareStyle: { boxShadow: 'inset 0 0 0 4px rgba(255, 255, 255, 0.65)' },
@@ -363,6 +396,8 @@ export function ChessBoardPane({
               opacity: 0.85,
               activeOpacity: 0.92,
             },
+            onPieceDrag: handlePieceDrag,
+            onPieceDragCancel: handlePieceDragCancel,
             onPieceDrop: handleDrop,
             onSquareClick: handleSquareClick,
             squareRenderer,
