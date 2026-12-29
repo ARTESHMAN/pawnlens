@@ -10,6 +10,7 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Target,
   Undo2,
   X,
 } from 'lucide-react';
@@ -50,6 +51,7 @@ import { RetryMode, type RetrySideFilter } from './components/RetryMode';
 import { ImportPanel } from './components/ImportPanel';
 import { AciPanel } from './components/AciPanel';
 import { TablebaseCard } from './components/TablebaseCard';
+import { ReviewCoachBanner, type MistakeNavFilter } from './components/ReviewCoachBanner';
 import { TrainingHub } from './features/training/TrainingHub';
 import { BotMode } from './features/bot/BotMode';
 import { AnalyticsDashboard } from './features/analytics/AnalyticsDashboard';
@@ -125,6 +127,7 @@ export function App() {
 
   // Retry mistakes state
   const [retrySide, setRetrySide] = useState<RetrySideFilter>('both');
+  const [mistakeFilter, setMistakeFilter] = useState<MistakeNavFilter>('both');
   const [retryIndex, setRetryIndex] = useState(0);
   const [solvedPlies, setSolvedPlies] = useState<Set<number>>(() => new Set());
   const [retryShowHint, setRetryShowHint] = useState(false);
@@ -388,6 +391,29 @@ export function App() {
     [game.moves, currentPly, soundEnabled, clearPreview],
   );
 
+  const jumpToMistake = useCallback(
+    (direction: 'prev' | 'next', overrideFilter?: MistakeNavFilter) => {
+      if (!analysis) return;
+      const activeFilter = overrideFilter ?? mistakeFilter;
+      const badPlies = analysis.analyses
+        .filter(
+          (a) =>
+            CLASSIFICATION_META[a.classification].isBad &&
+            (activeFilter === 'both' || a.move.color === activeFilter),
+        )
+        .map((a) => a.ply);
+      if (badPlies.length === 0) return;
+      if (direction === 'next') {
+        const target = badPlies.find((p) => p > currentPly) ?? badPlies[0];
+        navigateToPly(target);
+      } else {
+        const earlier = [...badPlies].reverse().find((p) => p < currentPly);
+        navigateToPly(earlier ?? badPlies[badPlies.length - 1]);
+      }
+    },
+    [analysis, mistakeFilter, currentPly, navigateToPly],
+  );
+
   const handleBestMoveClick = useCallback(async () => {
     // In Retry Mistakes mode, Best Move reveals the puzzle solution
     if (mode === 'retry') {
@@ -561,6 +587,11 @@ export function App() {
         return;
       }
       if (mode !== 'review') return;
+      if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        jumpToMistake(e.shiftKey ? 'prev' : 'next');
+        return;
+      }
       if (e.key === 'Escape' && inVariation) {
         e.preventDefault();
         exitVariation();
@@ -588,7 +619,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, currentPly, game.moves.length, inVariation, exitVariation, clearPreview, navigateToPly, handleBestMoveClick]);
+  }, [mode, currentPly, game.moves.length, inVariation, exitVariation, clearPreview, navigateToPly, handleBestMoveClick, jumpToMistake]);
 
   const handleLoadPgn = async (pgn: string, autoAnalyze = true, playerColor?: 'w' | 'b') => {
     const loaded = parsePgnToGame(pgn);
@@ -786,21 +817,6 @@ export function App() {
     if (matches.length === 0) return;
     const next = matches.find((a) => a.ply > currentPly) ?? matches[0];
     navigateToPly(next.ply);
-  };
-
-  const jumpToMistake = (direction: 'prev' | 'next') => {
-    if (!analysis) return;
-    const badPlies = analysis.analyses
-      .filter((a) => CLASSIFICATION_META[a.classification].isBad)
-      .map((a) => a.ply);
-    if (badPlies.length === 0) return;
-    if (direction === 'next') {
-      const target = badPlies.find((p) => p > currentPly) ?? badPlies[0];
-      navigateToPly(target);
-    } else {
-      const earlier = [...badPlies].reverse().find((p) => p < currentPly);
-      navigateToPly(earlier ?? badPlies[badPlies.length - 1]);
-    }
   };
 
   // Compute displayed FEN, eval, last move, arrows, and badge
@@ -1159,7 +1175,18 @@ export function App() {
               </div>
             )}
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {mode === 'review' && analysis && analysis.analyses.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => jumpToMistake('next')}
+                  className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25"
+                  title="Jump to next mistake, miss, or blunder (M)"
+                >
+                  <Target className="h-3.5 w-3.5 text-amber-300" />
+                  Next Mistake
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleBestMoveClick()}
@@ -1267,40 +1294,8 @@ export function App() {
             </div>
           )}
 
-          {/* Review-mode quick reminder when viewing a bad move */}
-          {mode === 'review' &&
-            !inVariation &&
-            !bestMoveShown &&
-            currentPlyAnalysis &&
-            CLASSIFICATION_META[currentPlyAnalysis.classification].isBad &&
-            currentPlyAnalysis.bestMoveSan &&
-            currentPlyAnalysis.bestMoveUci && (
-              <div className="flex w-full max-w-[640px] flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs">
-                <span className="text-amber-100">
-                  Better than <span className="font-mono font-bold">{currentMove?.san}</span> was{' '}
-                  <span className="font-mono font-bold text-emerald-300">
-                    {currentPlyAnalysis.bestMoveSan}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const u = currentPlyAnalysis.bestMoveUci!;
-                    setPvPreview({
-                      fen: currentPlyAnalysis.move.fenBefore,
-                      arrow: { from: u.slice(0, 2), to: u.slice(2, 4), color: '#22c55e' },
-                    });
-                    setActivePreviewKey('missed-better');
-                  }}
-                  className="rounded-md bg-emerald-600/90 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500"
-                >
-                  Show Better Move
-                </button>
-              </div>
-            )}
-
           <div className="hidden sm:block text-center font-mono text-[10px] text-slate-500">
-            Drag any piece to explore • ← → moves • Esc back to game • B best move • F flip
+            Drag pieces to explore • ← → moves • M next mistake • B best move • Esc back • F flip
           </div>
         </section>
 
@@ -1378,6 +1373,51 @@ export function App() {
 
               {rightTab === 'review' && (
                 <div className="space-y-3">
+                  {mode === 'review' && (
+                    <ReviewCoachBanner
+                      currentAnalysis={currentPlyAnalysis}
+                      allAnalyses={analysis?.analyses ?? []}
+                      mistakeFilter={mistakeFilter}
+                      isAnalyzing={isAnalyzing}
+                      onChangeMistakeFilter={setMistakeFilter}
+                      onJumpPrevMistake={() => jumpToMistake('prev')}
+                      onJumpNextMistake={() => jumpToMistake('next')}
+                      onJumpToPly={(ply) => navigateToPly(ply)}
+                      onShowBestMove={() => {
+                        if (!currentPlyAnalysis?.bestMoveUci) return;
+                        const u = currentPlyAnalysis.bestMoveUci;
+                        setPvPreview({
+                          fen: currentPlyAnalysis.move.fenBefore,
+                          arrow: { from: u.slice(0, 2), to: u.slice(2, 4), color: '#22c55e' },
+                        });
+                        setActivePreviewKey('review-best-move');
+                      }}
+                      onRetryThisMove={() => {
+                        if (!currentPlyAnalysis) return;
+                        const targetPly = currentPlyAnalysis.ply;
+                        const nextSide: RetrySideFilter =
+                          mistakeFilter === 'both' ? 'both' : mistakeFilter;
+                        setRetrySide(nextSide);
+                        const idx = (analysis?.analyses ?? [])
+                          .filter(
+                            (a) =>
+                              CLASSIFICATION_META[a.classification].isBad &&
+                              Boolean(a.bestMoveUci) &&
+                              (nextSide === 'both' || a.move.color === nextSide),
+                          )
+                          .findIndex((a) => a.ply === targetPly);
+                        clearPreview();
+                        setVariationMoves([]);
+                        setVariationEval(null);
+                        setRetryShowHint(false);
+                        setRetryTempFen(null);
+                        setRetryFeedback({ kind: 'idle', message: '' });
+                        setRetryIndex(Math.max(0, idx));
+                        setMode('retry');
+                      }}
+                    />
+                  )}
+
                   {mode === 'review' && analysis && (
                     <AccuracyCards
                       white={analysis.whiteSummary}

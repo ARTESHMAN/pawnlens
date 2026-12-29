@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish to (e.g. v1.1.0)'
+        description: 'Release tag to publish to (e.g. v1.2.0)'
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
@@ -129,7 +129,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="${{ github.event.inputs.tag || 'v1.1.0' }}"
+            TAG="${{ github.event.inputs.tag || 'v1.2.0' }}"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-release/* --clobber
@@ -145,9 +145,11 @@ jobs:
               "- **Universal Linux**: PawnLens-*-x64.AppImage" \
               "" \
               "### What's New" \
+              "- Chess.com-style Game Review Coach card with Prev/Next Mistake buttons (shortcut M), Key Moments strip, Show Best, and Retry" \
+              "- Fixed duplicate-looking classification breakdown with a clean single White / Move Type / Black table" \
               "- Chess.com-style piece click highlight, quiet legal move dots, and hollow capture rings" \
               "- Vivid red check/checkmate highlight & clickable SAN legal-moves strip" \
-              "- Fixed repeating puzzles: full 1,026+ puzzle pool shuffled per session with persistent unseen-first tracking" \
+              "- Full 1,026+ puzzle pool shuffled per session with persistent unseen-first tracking" \
               > /tmp/release-notes.md
             gh release create "$TAG" dist-release/* \
               --title "PawnLens ${TAG} — Windows, Android APK, Debian & Arch" \
